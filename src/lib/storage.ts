@@ -1,0 +1,63 @@
+/**
+ * Persistenz auf dem Gerät (AsyncStorage).
+ *
+ * Gespeichert werden: Rennkalender, Einstellungen, welche Erinnerungen bereits
+ * als iOS-Mitteilung eingeplant sind und wann der Kalender zuletzt geholt wurde.
+ * Nichts davon verlässt das iPhone.
+ */
+
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+import type { CalendarPayload } from './calendar';
+import type { Settings } from './types';
+import { DEFAULT_SETTINGS } from './types';
+
+export const KEYS = {
+  calendar: '@f1radar/calendar',
+  settings: '@f1radar/settings',
+  scheduled: '@f1radar/scheduled',
+  lastReminderSync: '@f1radar/lastReminderSync',
+  tvListings: '@f1radar/tvListings',
+} as const;
+
+/** Welche Session-UIDs als Mitteilung eingeplant sind (mit Startzeit zum Abgleich) */
+export interface ScheduledEntry {
+  uid: string;
+  startUtc: number;
+  notifyAtUtc: number;
+  ids: string[];
+  scheduledAtUtc: number;
+}
+
+async function readJson<T>(key: string): Promise<T | null> {
+  try {
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function writeJson(key: string, value: unknown): Promise<void> {
+  try {
+    await AsyncStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Speicher voll o. Ä. – die App bleibt benutzbar, nur ohne Cache.
+  }
+}
+
+export const storage = {
+  loadCalendar: () => readJson<CalendarPayload>(KEYS.calendar),
+  saveCalendar: (payload: CalendarPayload) => writeJson(KEYS.calendar, payload),
+
+  async loadSettings(): Promise<Settings> {
+    const saved = await readJson<Partial<Settings>>(KEYS.settings);
+    return { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+  },
+  saveSettings: (settings: Settings) => writeJson(KEYS.settings, settings),
+
+  loadScheduled: async (): Promise<ScheduledEntry[]> =>
+    (await readJson<ScheduledEntry[]>(KEYS.scheduled)) ?? [],
+  saveScheduled: (entries: ScheduledEntry[]) => writeJson(KEYS.scheduled, entries),
+};

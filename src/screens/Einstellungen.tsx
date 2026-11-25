@@ -1,0 +1,304 @@
+/** Einstellungen: Vorlaufzeiten, Mitteilungen, Live-Verhalten, Status. */
+
+import * as Application from 'expo-application';
+import * as Notifications from 'expo-notifications';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { Button, Card, Chip, KeyValue, SectionTitle, Toggle } from '../components/ui';
+import { cancelEverything, sendTestNow } from '../lib/notifications';
+import type { AppState } from '../state/useAppState';
+import { colors, fonts, spacing } from '../theme';
+
+function Stepper({
+  label,
+  value,
+  min = 0,
+  max = 180,
+  step = 5,
+  unit = 'min',
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <View style={styles.stepperRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.stepperLabel}>{label}</Text>
+        <Text style={styles.stepperHint}>
+          {value <= 0 ? 'keine Erinnerung' : `${value} ${unit} vorher`}
+        </Text>
+      </View>
+      <Pressable
+        style={[styles.stepBtn, value <= min && styles.stepDisabled]}
+        onPress={() => onChange(Math.max(min, value - step))}
+      >
+        <Text style={styles.stepText}>−</Text>
+      </Pressable>
+      <Text style={styles.stepValue}>{value}</Text>
+      <Pressable
+        style={[styles.stepBtn, value >= max && styles.stepDisabled]}
+        onPress={() => onChange(Math.min(max, value + step))}
+      >
+        <Text style={styles.stepText}>+</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+export function EinstellungenScreen({ state }: { state: AppState }) {
+  const [permission, setPermission] = useState<string>('…');
+  const [testing, setTesting] = useState(false);
+
+  const checkPermission = useCallback(async () => {
+    try {
+      const p = await Notifications.getPermissionsAsync();
+      setPermission(
+        p.granted
+          ? 'erlaubt'
+          : p.canAskAgain
+            ? 'nicht gefragt'
+            : 'blockiert (in den iOS-Einstellungen ändern)',
+      );
+    } catch {
+      setPermission('unbekannt');
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkPermission();
+  }, [checkPermission]);
+
+  const s = state.settings;
+  const filterOptions = ['ORF 1', 'ServusTV'];
+
+  return (
+    <ScrollView style={styles.screen} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <Text style={styles.title}>Einstellungen</Text>
+      <Text style={styles.sub}>Alles bleibt auf diesem iPhone – kein Konto, kein Server.</Text>
+
+      <SectionTitle>Erinnerungen</SectionTitle>
+      <Card>
+        <Toggle
+          label="Erinnerungen aktiv"
+          hint="Mitteilungen vor Sessions auf diesem Gerät"
+          value={s.remindersEnabled}
+          onChange={(v) => void state.updateSettings({ remindersEnabled: v })}
+        />
+        <Toggle
+          label="Auch an Trainings erinnern"
+          hint="Standard: Trainings erscheinen nur in der Übersicht"
+          value={s.notifyPractice}
+          onChange={(v) => void state.updateSettings({ notifyPractice: v })}
+        />
+        <View style={{ height: spacing.md }} />
+        <Stepper
+          label="🏁 Rennen"
+          value={s.leadRace}
+          onChange={(v) => void state.updateSettings({ leadRace: v })}
+        />
+        <Stepper
+          label="⏱️ Qualifying"
+          value={s.leadQualifying}
+          onChange={(v) => void state.updateSettings({ leadQualifying: v })}
+        />
+        <Stepper
+          label="⚡ Sprintrennen"
+          value={s.leadSprint}
+          onChange={(v) => void state.updateSettings({ leadSprint: v })}
+        />
+      </Card>
+
+      <SectionTitle>Sender</SectionTitle>
+      <Card>
+        <Text style={styles.hint}>
+          Nur für diese Sender erinnern. Nichts ausgewählt = alle Rennen.
+        </Text>
+        <View style={styles.chipRow}>
+          {filterOptions.map((name) => {
+            const active = s.broadcasterFilter.includes(name);
+            return (
+              <Chip
+                key={name}
+                label={name}
+                color={active ? colors.accent : colors.textDim}
+                filled={active}
+                onPress={() =>
+                  void state.updateSettings({
+                    broadcasterFilter: active
+                      ? s.broadcasterFilter.filter((n) => n !== name)
+                      : [...s.broadcasterFilter, name],
+                  })
+                }
+              />
+            );
+          })}
+          {s.broadcasterFilter.length > 0 && (
+            <Chip label="Zurücksetzen" color={colors.textFaint} onPress={() => void state.updateSettings({ broadcasterFilter: [] })} />
+          )}
+        </View>
+      </Card>
+
+      <SectionTitle>Live-Timing</SectionTitle>
+      <Card>
+        <Toggle
+          label="Automatisch verbinden"
+          hint="Verbindet, sobald ein Session-Fenster beginnt"
+          value={s.liveAutoConnect}
+          onChange={(v) => void state.updateSettings({ liveAutoConnect: v })}
+        />
+        <Toggle
+          label="Ausweichroute über eigenen Server"
+          hint="Greift nur, wenn die direkte Verbindung abgewiesen wird"
+          value={s.useFallbackServer}
+          onChange={(v) => void state.updateSettings({ useFallbackServer: v })}
+        />
+        <View style={{ height: spacing.md }} />
+        <Stepper
+          label="Verbinden vor dem Start"
+          value={s.liveLeadMin}
+          unit="min"
+          max={120}
+          onChange={(v) => void state.updateSettings({ liveLeadMin: v })}
+        />
+        <Stepper
+          label="Verbindung halten bis"
+          value={s.liveTrailMin}
+          unit="min nach Ende"
+          max={90}
+          onChange={(v) => void state.updateSettings({ liveTrailMin: v })}
+        />
+      </Card>
+
+      <SectionTitle>Mitteilungen</SectionTitle>
+      <Card>
+        <KeyValue k="Berechtigung" v={permission} />
+        <KeyValue k="Eingeplant im Gerät" v={`${state.scheduledCount >= 0 ? state.scheduledCount : '?'}`} />
+        <KeyValue
+          k="Letzter Abgleich"
+          v={state.reminderInfo ? `${state.reminderInfo.added} neu · ${state.reminderInfo.kept} behalten · ${state.reminderInfo.total} gesamt` : '–'}
+        />
+        {!!state.reminderInfo?.errors.length && (
+          <KeyValue k="Fehler" v={state.reminderInfo.errors.slice(0, 2).join(' | ')} />
+        )}
+        <View style={{ height: spacing.md }} />
+        <Button
+          label={testing ? 'Wird gesendet …' : 'Testmitteilung senden'}
+          variant="primary"
+          disabled={testing}
+          onPress={async () => {
+            setTesting(true);
+            const ok = await sendTestNow();
+            setTesting(false);
+            if (ok) {
+              Alert.alert('Testmitteilung', 'Sie erscheint in wenigen Sekunden.');
+            } else {
+              Alert.alert(
+                'Mitteilungen sind aus',
+                'Bitte in den iOS-Einstellungen > Mitteilungen > F1 Race Radar einschalten.',
+                [
+                  { text: 'Schließen', style: 'cancel' },
+                  { text: 'Einstellungen öffnen', onPress: () => void Linking.openSettings() },
+                ],
+              );
+            }
+            void checkPermission();
+          }}
+        />
+        <View style={{ height: spacing.sm }} />
+        <Button
+          label="Alle Erinnerungen löschen"
+          variant="danger"
+          onPress={() =>
+            Alert.alert('Wirklich löschen?', 'Alle eingeplanten Mitteilungen werden entfernt.', [
+              { text: 'Abbrechen', style: 'cancel' },
+              {
+                text: 'Löschen',
+                style: 'destructive',
+                onPress: async () => {
+                  await cancelEverything();
+                  await state.refresh();
+                },
+              },
+            ])
+          }
+        />
+      </Card>
+
+      <SectionTitle>Daten & Status</SectionTitle>
+      <Card>
+        <KeyValue k="App-Version" v={`${Application.nativeApplicationVersion ?? '1.0.0'} (${Application.nativeBuildVersion ?? '1'})`} />
+        <KeyValue k="Kalenderquelle" v={state.payload?.source ?? '–'} />
+        <KeyValue k="Kalender vom" v={state.payload ? new Date(state.payload.fetchedAtUtc).toLocaleString() : '–'} />
+        <KeyValue k="Rennwochenenden" v={String(state.payload?.weekends.length ?? 0)} />
+        <KeyValue k="Sessions" v={String(state.sessions.length)} />
+        <KeyValue k="TV-Programm" v={state.tvInfo.error ?? `${state.tvInfo.listings} Funde, ${state.tvInfo.confirmed} bestätigt`} />
+        <KeyValue k="Live-Route" v={state.live.connection.mode === 'fallback' ? 'eigener Server' : 'direkt vom iPhone'} />
+        <View style={{ height: spacing.md }} />
+        <Button label="Kalender jetzt neu laden" variant="ghost" onPress={() => void state.refresh()} />
+      </Card>
+
+      <Card style={styles.infoCard}>
+        <Text style={styles.infoTitle}>So arbeitet die App</Text>
+        <Text style={styles.infoText}>
+          • Rennkalender: öffentliches API (api.jolpi.ca), direkt vom iPhone{'\n'}
+          • Sender ORF 1 / ServusTV: offizieller Fahrplan im App-Code, bestätigt durch das
+          TV-Programm vom Webspace{'\n'}
+          • Erinnerungen: lokale iOS-Mitteilungen – funktionieren auch ohne Netz{'\n'}
+          • Live-Timing: direkte Verbindung zum offiziellen F1-Feed{'\n'}
+          • Kein Benutzerkonto, keine Werbung, keine Weitergabe von Daten
+        </Text>
+      </Card>
+
+      <View style={{ height: spacing.xl }} />
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: spacing.lg },
+  title: { color: colors.text, fontSize: fonts.title, fontWeight: '900' },
+  sub: { color: colors.textFaint, fontSize: fonts.small, marginTop: 2, marginBottom: spacing.lg },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderSoft,
+  },
+  stepperLabel: { color: colors.text, fontSize: fonts.body, fontWeight: '600' },
+  stepperHint: { color: colors.textFaint, fontSize: fonts.tiny, marginTop: 1 },
+  stepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.bgElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepDisabled: { opacity: 0.35 },
+  stepText: { color: colors.text, fontSize: 20, fontWeight: '700', lineHeight: 24 },
+  stepValue: {
+    color: colors.text,
+    fontSize: fonts.subtitle,
+    fontWeight: '800',
+    width: 42,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+  hint: { color: colors.textDim, fontSize: fonts.small, marginBottom: spacing.md, lineHeight: 19 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  infoCard: { backgroundColor: colors.bgElevated, borderColor: colors.border },
+  infoTitle: { color: colors.text, fontSize: fonts.body, fontWeight: '700', marginBottom: spacing.sm },
+  infoText: { color: colors.textDim, fontSize: fonts.small, lineHeight: 21 },
+});

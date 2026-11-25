@@ -1,0 +1,129 @@
+/**
+ * Datenmodell der App – bewusst schlank gehalten und 1:1 kompatibel zu den
+ * Begriffen der Web-Version (F1 Race Radar), damit beide gleich ticken.
+ */
+
+export type SessionType =
+  | 'practice_1'
+  | 'practice_2'
+  | 'practice_3'
+  | 'sprint_qualifying'
+  | 'qualifying'
+  | 'sprint'
+  | 'race';
+
+export type SessionKind =
+  | 'practice'
+  | 'sprint_qualifying'
+  | 'qualifying'
+  | 'sprint'
+  | 'race';
+
+export interface Session {
+  uid: string;
+  season: number;
+  round: number;
+  sessionType: SessionType;
+  kind: SessionKind;
+  /** Deutsche Bezeichnung, z. B. "Rennen", "Qualifying", "1. Freies Training" */
+  label: string;
+  /** Startzeit als UTC-Epoch-Millisekunden */
+  startUtc: number;
+  raceName: string;
+  raceNameDe: string;
+  country: string;
+  countryDe: string;
+  locality: string;
+  circuit: string;
+  /** ORF 1 oder ServusTV – null, wenn unbekannt */
+  broadcaster: string | null;
+  /** true, wenn der Sender im TV-Programm bestätigt wurde */
+  broadcasterConfirmed: boolean;
+  reminderEnabled: boolean;
+  /** Zeitpunkt der Erinnerung (UTC ms) oder null */
+  notifyAtUtc: number | null;
+  leadMinutes: number | null;
+}
+
+export interface RaceWeekend {
+  uid: string;
+  season: number;
+  round: number;
+  raceName: string;
+  raceNameDe: string;
+  country: string;
+  countryDe: string;
+  locality: string;
+  circuit: string;
+  raceStartUtc: number;
+  broadcaster: string | null;
+  broadcasterConfirmed: boolean;
+  hasSprint: boolean;
+  sessions: Session[];
+}
+
+export interface TvListing {
+  channel: string;
+  channelName: string;
+  startUtc: number;
+  stopUtc: number;
+  title: string;
+  subtitle: string;
+}
+
+export interface Settings {
+  /** Vorlauf in Minuten – wie in der Web-Version: Rennen 30, Quali 10, Sprint 15 */
+  leadRace: number;
+  leadQualifying: number;
+  leadSprint: number;
+  /** Trainings nur anzeigen, nicht erinnern */
+  notifyPractice: boolean;
+  notifyTvPreshow: boolean;
+  leadTvPreshow: number;
+  remindersEnabled: boolean;
+  liveAutoConnect: boolean;
+  liveLeadMin: number;
+  liveTrailMin: number;
+  /** Nur Rennen dieser Sender erinnern; leer = alle */
+  broadcasterFilter: string[];
+  /** Einzelne Sessions stumm schalten: uid -> false */
+  reminderOverrides: Record<string, boolean>;
+  /** Live-Daten zur Not über den eigenen Server holen */
+  useFallbackServer: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  leadRace: 30,
+  leadQualifying: 10,
+  leadSprint: 15,
+  notifyPractice: false,
+  notifyTvPreshow: false,
+  leadTvPreshow: 1,
+  remindersEnabled: true,
+  liveAutoConnect: true,
+  liveLeadMin: 20,
+  liveTrailMin: 15,
+  broadcasterFilter: [],
+  reminderOverrides: {},
+  useFallbackServer: true,
+};
+
+/** Rohdaten des Kalender-APIs (jolpica / Ergast-Format) */
+export interface ErgastRace {
+  season: string;
+  round: string;
+  raceName: string;
+  date: string;
+  time?: string;
+  FirstPractice?: { date: string; time?: string };
+  SecondPractice?: { date: string; time?: string };
+  ThirdPractice?: { date: string; time?: string };
+  Qualifying?: { date: string; time?: string };
+  SprintQualifying?: { date: string; time?: string };
+  Sprint?: { date: string; time?: string };
+  Circuit?: {
+    circuitId?: string;
+    circuitName?: string;
+    Location?: { lat?: string; long?: string; locality?: string; country?: string };
+  };
+}

@@ -1,0 +1,311 @@
+/**
+ * Erinnerungen als LOKALE iOS-Mitteilungen.
+ *
+ * Der ganze Zeitplan wird einmal berechnet und im Gerät hinterlegt. Danach
+ * klingelt das iPhone auch dann pünktlich, wenn die App geschlossen ist, kein
+ * Netz besteht oder der Flugmodus aktiv ist – es ist kein Server beteiligt.
+ *
+ * Vorlaufzeiten (wie in der Web-Version):
+ *   Rennen              30 Minuten vorher
+ *   Qualifying          10 Minuten vorher
+ *   Sprint-Qualifying   10 Minuten vorher
+ *   Sprintrennen        15 Minuten vorher
+ *   Trainings            nur Anzeige (abschaltbar)
+ */
+
+import * as Notifications from 'expo-notifications';
+import { Platform } from 'react-native';
+
+import { KIND_ICON, SESSION_LABEL } from './broadcasters';
+import type { CalendarPayload } from './calendar';
+import { storage, type ScheduledEntry } from './storage';
+import { fmtFull } from './time';
+import type { Session, SessionKind, Settings } from './types';
+
+export const CATEGORY_ID = 'f1-reminder';
+export const ACTION_OPEN_LIVE = 'open-live';
+export const CHANNEL_ID = 'f1-radar';
+
+/** Muss ganz am Anfang der App laufen, sonst erscheinen Mitteilungen nicht,
+ *  während die App offen ist. */
+export function configureNotifications(): void {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+    }),
+  });
+
+  // Aktionstaste: direkt ins Live-Timing springen
+  try {
+    void Notifications.setNotificationCategoryAsync(CATEGORY_ID, [
+      {
+        identifier: ACTION_OPEN_LIVE,
+        buttonTitle: 'Live-Timing öffnen',
+        options: { opensAppToForeground: true },
+      },
+    ]);
+  } catch {
+    /* ältere SDKs – die Erinnerung funktioniert trotzdem */
+  }
+
+  if (Platform.OS === 'android') {
+    void Notifications.setNotificationChannelAsync(CHANNEL_ID, {
+      name: 'Rennerinnerungen',
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#e10600',
+    });
+  }
+}
+
+export async function ensurePermissions(): Promise<boolean> {
+  try {
+    const current = await Notifications.getPermissionsAsync();
+    if (current.granted) return true;
+    const asked = await Notifications.requestPermissionsAsync({
+      ios: { allowAlert: true, allowSound: true, allowBadge: true },
+    });
+    return !!asked.granted || asked.ios?.status === Notifications.IosAuthorizationStatus.PROVISIONAL;
+  } catch {
+    return false;
+  }
+}
+
+/** Vorlauf in Minuten je Session-Art */
+export function leadMinutesFor(kind: SessionKind, settings: Settings): number {
+  switch (kind) {
+    case 'race':
+      return settings.leadRace;
+    case 'qualifying':
+    case 'sprint_qualifying':
+      return settings.leadQualifying;
+    case 'sprint':
+      return settings.leadSprint;
+    default:
+      return settings.leadQualifying;
+  }
+}
+
+/** Soll für diese Session überhaupt erinnert werden? */
+export function shouldRemind(session: Session, settings: Settings): boolean {
+  if (!settings.remindersEnabled) return false;
+  // session.reminderEnabled enthält bereits die Einzel-Ausnahmen (decorate.ts)
+  const override = settings.reminderOverrides?.[session.uid];
+  if (override === false) return false;
+  if (!session.reminderEnabled) return false;
+  if (session.kind === 'practice' && !settings.notifyPractice) return false;
+  if (
+    settings.broadcasterFilter.length > 0 &&
+    session.broadcaster &&
+    !settings.broadcasterFilter.includes(session.broadcaster)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** "05:00 min" -> lesbare Restzeit */
+function formatLead(minutes: number): string {
+  if (minutes <= 0) return 'jetzt';
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} Std` : `${h} Std ${m} min`;
+}
+
+export interface ReminderMessage {
+  title: string;
+  body: string;
+}
+
+/** Gleicher Aufbau wie die Mitteilungen der Web-Version. */
+export function buildMessage(session: Session, settings: Settings): ReminderMessage {
+  const lead = leadMinutesFor(session.kind, settings);
+  const icon = KIND_ICON[session.kind] ?? '🏁';
+  const lines: string[] = [`${session.raceNameDe} – Lauf ${session.round}/${session.season}`];
+  lines.push(`Start: ${fmtFull(session.startUtc)} Uhr`);
+  if (lead > 0) lines.push(`⏳ Noch ${formatLead(lead)}`);
+  if (session.broadcaster) {
+    lines.push(
+      session.broadcasterConfirmed
+        ? `📺 ${session.broadcaster} (im TV-Programm bestätigt)`
+        : `📺 ${session.broadcaster}`,
+    );
+  }
+  return {
+    title: `${icon} Formel 1 – ${SESSION_LABEL[session.sessionType] ?? session.label}`,
+    body: lines.join('\n'),
+  };
+}
+
+export interface SyncResult {
+  added: number;
+  kept: number;
+  removed: number;
+  total: number;
+  permissionsGranted: boolean;
+  errors: string[];
+}
+
+/**
+ * Gleicht den Zeitplan im Gerät mit dem Kalender ab: Neue Erinnerungen werden
+ * eingeplant, überflüssige gestrichen, bestehende unverändert gelassen.
+ */
+export async function syncReminders(
+  payload: CalendarPayload,
+  settings: Settings,
+  nowUtcMs: number = Date.now(),
+): Promise<SyncResult> {
+  const result: SyncResult = { added: 0, kept: 0, removed: 0, total: 0, permissionsGranted: false, errors: [] };
+
+  const granted = await ensurePermissions();
+  result.permissionsGranted = granted;
+  if (!granted) {
+    result.errors.push('Mitteilungen sind ausgeschaltet (Systemeinstellungen)');
+    return result;
+  }
+
+  const previous = await storage.loadScheduled();
+  const previousByUid = new Map(previous.map((e) => [e.uid, e]));
+  const next: ScheduledEntry[] = [];
+
+  for (const weekend of payload.weekends) {
+    for (const session of weekend.sessions) {
+      const lead = leadMinutesFor(session.kind, settings);
+      const notifyAt = session.startUtc - lead * 60_000;
+      const existing = previousByUid.get(session.uid);
+
+      // Vergangene Termine nicht mehr einplanen; bereits geplante behalten.
+      if (!shouldRemind(session, settings) || notifyAt <= nowUtcMs) {
+        if (existing && existing.notifyAtUtc > nowUtcMs) {
+          await cancelIds(existing.ids);
+          result.removed += 1;
+        }
+        continue;
+      }
+
+      if (
+        existing &&
+        existing.notifyAtUtc === notifyAt &&
+        existing.startUtc === session.startUtc &&
+        existing.ids.length > 0
+      ) {
+        next.push(existing);
+        result.kept += 1;
+        continue;
+      }
+
+      if (existing) {
+        await cancelIds(existing.ids);
+        result.removed += 1;
+      }
+
+      const msg = buildMessage(session, settings);
+      const ids: string[] = [];
+      try {
+        const id = await Notifications.scheduleNotificationAsync({
+          content: {
+            title: msg.title,
+            body: msg.body,
+            data: {
+              uid: session.uid,
+              kind: session.kind,
+              startUtc: session.startUtc,
+              goLive: true,
+            },
+            sound: 'default',
+            categoryIdentifier: CATEGORY_ID,
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: new Date(notifyAt),
+            ...(Platform.OS === 'android' ? { channelId: CHANNEL_ID } : {}),
+          },
+        });
+        ids.push(String(id));
+        result.added += 1;
+      } catch (e: any) {
+        result.errors.push(`${session.uid}: ${String(e?.message ?? e).slice(0, 60)}`);
+      }
+
+      if (ids.length > 0) {
+        next.push({
+          uid: session.uid,
+          startUtc: session.startUtc,
+          notifyAtUtc: notifyAt,
+          ids,
+          scheduledAtUtc: nowUtcMs,
+        });
+      }
+    }
+  }
+
+  // Alles, was nicht mehr vorkommt, stornieren (z. B. verschobene Termine)
+  const keepUids = new Set(next.map((e) => e.uid));
+  for (const entry of previous) {
+    if (!keepUids.has(entry.uid)) {
+      await cancelIds(entry.ids);
+      result.removed += 1;
+    }
+  }
+
+  await storage.saveScheduled(next);
+  result.total = next.length;
+  return result;
+}
+
+async function cancelIds(ids: string[]): Promise<void> {
+  for (const id of ids) {
+    try {
+      await Notifications.cancelScheduledNotificationAsync(String(id));
+    } catch {
+      /* bereits ausgelöst oder unbekannt */
+    }
+  }
+}
+
+export async function cancelEverything(): Promise<void> {
+  try {
+    await Notifications.cancelAllScheduledNotificationsAsync();
+  } catch {
+    /* ignorieren */
+  }
+  await storage.saveScheduled([]);
+}
+
+/** Testmitteilung sofort – für die Einstellung „Ausprobieren" */
+export async function sendTestNow(): Promise<boolean> {
+  const granted = await ensurePermissions();
+  if (!granted) return false;
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: '🏁 Formel 1 – Testmitteilung',
+        body: 'So sieht eine Erinnerung aus.\nStart: in Kürze\n📺 ORF 1',
+        sound: 'default',
+        categoryIdentifier: CATEGORY_ID,
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: new Date(Date.now() + 4000),
+        ...(Platform.OS === 'android' ? { channelId: CHANNEL_ID } : {}),
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Wie viele Mitteilungen tatsächlich im Gerät liegen */
+export async function countScheduled(): Promise<number> {
+  try {
+    const all = await Notifications.getAllScheduledNotificationsAsync();
+    return all.length;
+  } catch {
+    return -1;
+  }
+}

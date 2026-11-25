@@ -1,0 +1,1057 @@
+/**
+ * Live-Timing – direkte Verbindung vom iPhone zum öffentlichen F1-Feed.
+ *
+ * Portierung der getesteten Server-Version (Python) nach TypeScript. Der
+ * entscheidende Punkt ist, dass das iPhone – anders als ein Rechenzentrum –
+ * eine private/mobile IP-Adresse hat und vom Feed nicht als Cloud-Traffic
+ * abgewiesen wird.
+ *
+ * Protokoll (SignalR Core, mit echten F1-Mitschnitten geprüft):
+ *   1. OPTIONS  /signalrcore/negotiate   -> Sticky-Cookie des Load Balancers
+ *   2. POST     /signalrcore/negotiate   -> connectionToken
+ *   3. WebSocket ?hub=Streaming&id=<token>, Header Cookie + User-Agent
+ *   4. Handshake {"protocol":"json","version":1}
+ *   5. Subscribe mit invocationId  -> Snapshot als type 3
+ *   6. laufend type 1 / target "feed" / arguments [topic, payload, ts]
+ *   7. eigener Ping {"type":6} alle 15 s (sonst trennt der Server nach ~30 s)
+ *
+ * Frames sind mit 0x1E (Record Separator) getrennt.
+ */
+
+const NEGOTIATE_URL = 'https://livetiming.formula1.com/signalrcore/negotiate?negotiateVersion=1';
+const WS_URL = 'wss://livetiming.formula1.com/signalrcore';
+/** Seit 2026 verlangt der Hub hub=Streaming, sonst antwortet der Upgrade mit 404. */
+const WS_URL_VARIANTS = ['?hub=Streaming&id=', '?id='] as const;
+const USER_AGENT = 'BestHTTP';
+const ORIGIN = 'https://livetiming.formula1.com';
+/** Sticky-Cookies des AWS Load Balancers – ohne sie: HTTP 404 beim Upgrade. */
+const STICKY_COOKIES = ['AWSALBCORS', 'AWSALB', 'AWSALBTG', 'AWSALBTGAMS'];
+const RECORD_SEPARATOR = '\u001e';
+
+/** Kanäle, die ohne F1-TV-Abo geliefert werden */
+const TOPICS = [
+  'Heartbeat',
+  'ExtrapolatedClock',
+  'TopThree',
+  'TimingStats',
+  'TimingAppData',
+  'WeatherData',
+  'TrackStatus',
+  'DriverList',
+  'RaceControlMessages',
+  'SessionInfo',
+  'SessionData',
+  'LapCount',
+  'TimingData',
+  'TeamRadio',
+];
+
+export type LiveStatus = 'aus' | 'verbinde' | 'live' | 'fehler' | 'blockiert' | 'fallback';
+
+export interface SectorInfo {
+  index: number;
+  value: string | null;
+  previousValue: string | null;
+  personalBest: boolean;
+  segments: Record<string, any>;
+}
+
+export interface StintInfo {
+  compound: string | null;
+  new: boolean | null;
+  tyresAge: number | null;
+  startLaps: number | null;
+  totalLaps: number | null;
+  pitOut: boolean;
+  lapFlags: string | null;
+}
+
+export interface LiveRow {
+  position: string | number | null;
+  number: string;
+  code: string;
+  name: string;
+  team: string;
+  teamColour: string;
+  country: string;
+  gapToLeader: string | number | null;
+  interval: { Value?: string | number | null; Catching?: boolean } | Record<string, never>;
+  laps: number | string | null;
+  lastLap: string | null;
+  bestLap: string | null;
+  sectors: SectorInfo[];
+  speeds: { i1: string | number | null; i2: string | number | null; st: string | number | null };
+  inPit: boolean;
+  pitOut: boolean;
+  retired: boolean;
+  stopped: boolean;
+  knockedOut: boolean;
+  bestLapValid: boolean | null;
+  tyre: StintInfo | null;
+}
+
+export interface RaceControlMessage {
+  time: string | null;
+  category: string | null;
+  flag: string | null;
+  scope: string | null;
+  message: string | null;
+  driverNumber: string;
+  status: string | null;
+}
+
+export interface TeamRadioMessage {
+  time: string | null;
+  driverNumber: string | null;
+  recordingUrl: string | null;
+}
+
+export interface LiveConnectionInfo {
+  connected: boolean;
+  connecting: boolean;
+  status: LiveStatus;
+  detail: string;
+  blocked: boolean;
+  lastMessageAt: number | null;
+  messages: number;
+  frames: number;
+  connects: number;
+  startedAt: number | null;
+  topics: string[];
+  mode: 'direct' | 'fallback';
+}
+
+export interface LiveSnapshot {
+  connection: LiveConnectionInfo;
+  session: {
+    type: string;
+    name: string;
+    country: string;
+    circuit: string;
+    status: string;
+    startDate: string | null;
+    endDate: string | null;
+  };
+  lap: { current: string | number | null; total: string | number | null };
+  clock: { utc: string | null; remaining: string | null; extrapolating: boolean };
+  trackStatus: string | null;
+  weather: {
+    airTemp: string | number | null;
+    trackTemp: string | number | null;
+    humidity: string | number | null;
+    pressure: string | number | null;
+    windSpeed: string | number | null;
+    windDirection: string | number | null;
+    rainfall: string | boolean | null;
+  };
+  rows: LiveRow[];
+  raceControl: RaceControlMessage[];
+  teamRadio: TeamRadioMessage[];
+}
+
+type Listener = (snap: LiveSnapshot) => void;
+
+function isPlainObject(v: any): v is Record<string, any> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** F1 liefert Deltas – Objektinhalte werden rekursiv zusammengeführt. */
+function deepMerge(target: any, patch: any): any {
+  if (isPlainObject(patch)) {
+    const base = isPlainObject(target) ? { ...target } : {};
+    for (const key of Object.keys(patch)) {
+      base[key] = key in base ? deepMerge(base[key], patch[key]) : patch[key];
+    }
+    return base;
+  }
+  if (Array.isArray(patch)) return patch;
+  return patch === undefined ? target : patch;
+}
+
+/** F1 liefert Payloads teils als JSON-Text statt als Objekt. */
+function jsonMaybe(value: any): any {
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text[0] === '{' || text[0] === '[') {
+      try {
+        return JSON.parse(text);
+      } catch {
+        try {
+          return JSON.parse(
+            text.replace(/'/g, '"').replace(/True/g, 'true').replace(/False/g, 'false'),
+          );
+        } catch {
+          return value;
+        }
+      }
+    }
+  }
+  return value;
+}
+
+function mergeCookies(...parts: Array<string | null | undefined>): string {
+  const merged: Record<string, string> = {};
+  for (const part of parts) {
+    if (!part) continue;
+    for (const segment of String(part).split(';')) {
+      const trimmed = segment.trim();
+      if (trimmed.includes('=')) {
+        const idx = trimmed.indexOf('=');
+        merged[trimmed.slice(0, idx)] = trimmed.slice(idx + 1);
+      }
+    }
+  }
+  return Object.keys(merged)
+    .map((k) => `${k}=${merged[k]}`)
+    .join('; ');
+}
+
+/**
+ * Fischt die Load-Balancer-Cookies aus den Antwort-Headern.
+ * React Native liefert Set-Cookie je nach Plattform unterschiedlich – deshalb
+ * werden alle Varianten durchprobiert und per Regex gesucht.
+ */
+function stickyFromHeaders(headers: any): string {
+  const raw: string[] = [];
+  try {
+    if (typeof headers?.getSetCookie === 'function') {
+      const all = headers.getSetCookie();
+      if (Array.isArray(all)) raw.push(...all.map(String));
+    }
+  } catch {
+    /* ältere Engines kennen getSetCookie nicht */
+  }
+  for (const name of ['set-cookie', 'Set-Cookie']) {
+    try {
+      const value = headers?.get?.(name);
+      if (value) raw.push(String(value));
+    } catch {
+      /* ignorieren */
+    }
+  }
+  const found: Record<string, string> = {};
+  const haystack = raw.join('\n');
+  for (const name of STICKY_COOKIES) {
+    const match = new RegExp(`${name}=([^;]+)`).exec(haystack);
+    if (match) found[name] = match[1];
+  }
+  return Object.keys(found)
+    .map((k) => `${k}=${found[k]}`)
+    .join('; ');
+}
+
+async function requestWithTimeout(
+  url: string,
+  init: any,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export class LiveTimingClient {
+  topics: Record<string, any> = {};
+  status: LiveStatus = 'aus';
+  detail = '';
+  blocked = false;
+  connected = false;
+  connecting = false;
+  frames = 0;
+  messages = 0;
+  connects = 0;
+  lastMessageAt: number | null = null;
+  startedAt: number | null = null;
+  mode: 'direct' | 'fallback' = 'direct';
+
+  private listeners = new Set<Listener>();
+  private ws: WebSocket | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private fallbackTimer: ReturnType<typeof setInterval> | null = null;
+  private stopRequested = true;
+  private reconnectDelayMs = 1500;
+  private cookie = '';
+  /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
+  fallbackUrl: string | null = null;
+
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot());
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(): void {
+    const snap = this.snapshot();
+    for (const l of Array.from(this.listeners)) {
+      try {
+        l(snap);
+      } catch {
+        /* UI-Fehler dürfen die Verbindung nicht killen */
+      }
+    }
+  }
+
+  private setPartial(patch: Partial<LiveTimingClient>): void {
+    Object.assign(this, patch);
+    this.emit();
+  }
+
+  /** Öffnet die Verbindung. reason erscheint in der Anzeige. */
+  async start(reason = 'manuell'): Promise<void> {
+    if (this.connected || this.connecting) return;
+    this.stopRequested = false;
+    this.setPartial({ connecting: true, status: 'verbinde', detail: reason, blocked: false });
+    await this.connectLoop();
+  }
+
+  stop(_reason = 'manuell'): void {
+    this.stopRequested = true;
+    this.clearTimers();
+    try {
+      this.ws?.close();
+    } catch {
+      /* ignorieren */
+    }
+    this.ws = null;
+    this.setPartial({
+      connected: false,
+      connecting: false,
+      status: 'aus',
+      detail: '',
+      mode: 'direct',
+    });
+  }
+
+  private clearTimers(): void {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    if (this.fallbackTimer) clearInterval(this.fallbackTimer);
+    this.pingTimer = null;
+    this.watchdogTimer = null;
+    this.fallbackTimer = null;
+  }
+
+  private async connectLoop(): Promise<void> {
+    let attempt = 0;
+    while (!this.stopRequested && attempt < 6) {
+      try {
+        const ok = await this.connectOnce(WS_URL_VARIANTS[attempt % WS_URL_VARIANTS.length]);
+        if (ok) {
+          this.reconnectDelayMs = 1500;
+          return; // läuft – die Watchdog übernimmt
+        }
+      } catch (e: any) {
+        const msg = String(e?.message ?? e);
+        // CloudFront/ALB weist Rechenzentrums-IPs mit 403 ab – dann ist der
+        // direkte Weg grundsätzlich versperrt und wir wechseln die Route.
+        if (/403|Forbidden|blocked/i.test(msg)) {
+          this.setPartial({
+            connecting: false,
+            status: 'blockiert',
+            blocked: true,
+            detail: 'Feed weist diese Verbindung ab (403)',
+          });
+          this.startFallback();
+          return;
+        }
+        this.setPartial({ connecting: true, status: 'verbinde', detail: msg.slice(0, 80) });
+      }
+      attempt += 1;
+      await new Promise((r) => setTimeout(r, Math.min(this.reconnectDelayMs * attempt, 8000)));
+    }
+    if (!this.stopRequested) {
+      this.setPartial({
+        connected: false,
+        connecting: false,
+        status: 'fehler',
+        detail: 'Verbindung fehlgeschlagen',
+      });
+      this.startFallback();
+    }
+  }
+
+  private async negotiate(): Promise<{ token: string; cookie: string; hubUrl: string }> {
+    // 1) Preflight: genau so macht es der Referenz-Client – ohne dieses Cookie
+    //    kennt das Backend, das den WebSocket-Upgrade beantwortet, das Token
+    //    nicht und antwortet mit HTTP 404.
+    let cookie = '';
+    try {
+      const pre = await requestWithTimeout(
+        NEGOTIATE_URL,
+        {
+          method: 'OPTIONS',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Origin: ORIGIN,
+            'Access-Control-Request-Method': 'POST',
+            'Access-Control-Request-Headers': 'content-type',
+          },
+        },
+        15000,
+      );
+      cookie = stickyFromHeaders(pre.headers);
+    } catch {
+      cookie = '';
+    }
+
+    // 2) Token holen
+    const res = await requestWithTimeout(
+      NEGOTIATE_URL,
+      {
+        method: 'POST',
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/json',
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+        body: '',
+      },
+      15000,
+    );
+    if (!res.ok) {
+      if (res.status === 403) throw new Error('HTTP 403 blocked');
+      throw new Error(`negotiate HTTP ${res.status}`);
+    }
+    const extra = stickyFromHeaders(res.headers);
+    cookie = mergeCookies(cookie, extra);
+    const data: any = await res.json();
+    const token: string = data?.connectionToken || data?.connectionId || '';
+    if (!token) throw new Error('Kein connectionToken in der Antwort');
+    this.cookie = cookie;
+    return { token, cookie, hubUrl: String(data?.url ?? '').trim() };
+  }
+
+  private connectOnce(suffix: string): Promise<boolean> {
+    return new Promise<boolean>((resolve, reject) => {
+      let settled = false;
+      let handshakeDone = false;
+
+      const open = async () => {
+        try {
+          const { token, cookie } = await this.negotiate();
+          if (this.stopRequested) return resolve(false);
+          const url = `${WS_URL}${suffix}${encodeURIComponent(token)}`;
+          // React Native erlaubt hier einen dritten Parameter mit Headern –
+          // die Standard-Typdefinition kennt ihn nicht, deshalb der Cast.
+          const NativeWebSocket = WebSocket as unknown as new (
+            url: string,
+            protocols?: string | string[] | null,
+            options?: { headers?: Record<string, string> },
+          ) => WebSocket;
+          const ws = new NativeWebSocket(url, undefined, {
+            headers: {
+              'User-Agent': USER_AGENT,
+              Origin: ORIGIN,
+              ...(cookie ? { Cookie: cookie } : {}),
+            },
+          });
+          this.ws = ws;
+
+          ws.onopen = () => {
+            ws.send(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR);
+          };
+
+          ws.onmessage = (event: any) => {
+            const raw = String(event?.data ?? '');
+            for (const chunk of raw.split(RECORD_SEPARATOR)) {
+              const trimmed = chunk.trim();
+              if (!trimmed) continue;
+              let msg: any;
+              try {
+                msg = JSON.parse(trimmed);
+              } catch {
+                continue;
+              }
+              if (!handshakeDone && typeof msg?.type === 'number' && msg.type === 0) {
+                handshakeDone = true;
+                // invocationId ist Pflicht, wenn der Server mit einem Snapshot
+                // (type 3) antworten soll – ohne sie gilt es als fire-and-forget.
+                ws.send(
+                  JSON.stringify({
+                    type: 1,
+                    invocationId: '1',
+                    target: 'Subscribe',
+                    arguments: [TOPICS],
+                  }) + RECORD_SEPARATOR,
+                );
+                this.setPartial({
+                  connected: true,
+                  connecting: false,
+                  status: 'live',
+                  detail: `${TOPICS.length} Kanäle abonniert`,
+                  connects: this.connects + 1,
+                  startedAt: this.startedAt ?? Date.now(),
+                });
+                this.startPing();
+                this.startWatchdog();
+                if (!settled) {
+                  settled = true;
+                  resolve(true);
+                }
+                continue;
+              }
+              try {
+                this.handleFrame(msg);
+              } catch (e: any) {
+                this.setPartial({ detail: String(e?.message ?? e).slice(0, 80) });
+              }
+            }
+          };
+
+          ws.onerror = (event: any) => {
+            if (settled) return;
+            settled = true;
+            reject(new Error(`WebSocket-Fehler ${event?.message ?? ''}`.trim()));
+          };
+
+          ws.onclose = (event: any) => {
+            const code = event?.code;
+            const reason = String(event?.reason ?? '');
+            this.connected = false;
+            this.connecting = false;
+            if (this.pingTimer) clearInterval(this.pingTimer);
+            if (!settled) {
+              settled = true;
+              reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120)));
+            } else if (!this.stopRequested) {
+              this.setPartial({ status: 'verbinde', connecting: true, detail: 'Verbindung verloren' });
+              setTimeout(() => {
+                if (!this.stopRequested) void this.connectLoop();
+              }, 2000);
+            }
+          };
+        } catch (e) {
+          if (!settled) {
+            settled = true;
+            reject(e);
+          }
+        }
+      };
+
+      void open();
+    });
+  }
+
+  private startPing(): void {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    // SignalR schließt die Verbindung, wenn der Client 30 s lang nichts
+    // sendet – deshalb eigener Ping alle 15 s.
+    this.pingTimer = setInterval(() => {
+      try {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ type: 6 }) + RECORD_SEPARATOR);
+        }
+      } catch {
+        /* ignorieren */
+      }
+    }, 15000);
+  }
+
+  private startWatchdog(): void {
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = setInterval(() => {
+      if (this.stopRequested || !this.connected) return;
+      const silentMs = Date.now() - (this.lastMessageAt ?? Date.now());
+      // iOS friert JS im Hintergrund ein – nach dem Aufwachen ist die
+      // Verbindung oft tot, ohne dass onclose ausgelöst wurde.
+      if (silentMs > 45000) {
+        this.detail = 'keine Daten mehr – verbinde neu';
+        try {
+          this.ws?.close();
+        } catch {
+          /* ignorieren */
+        }
+      }
+    }, 10000);
+  }
+
+  /** Ausweichroute: Live-Daten über den eigenen Server beziehen (optional). */
+  private startFallback(): void {
+    if (!this.fallbackUrl || this.stopRequested) return;
+    if (this.fallbackTimer) return;
+    const poll = async () => {
+      if (this.stopRequested || !this.fallbackUrl) return;
+      try {
+        const res = await requestWithTimeout(
+          this.fallbackUrl,
+          { headers: { Accept: 'application/json', 'User-Agent': 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)' } },
+          12000,
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const snap: any = await res.json();
+        this.applyServerSnapshot(snap);
+      } catch (e: any) {
+        this.setPartial({ detail: `Fallback: ${String(e?.message ?? e).slice(0, 60)}` });
+      }
+    };
+    this.mode = 'fallback';
+    void poll();
+    this.fallbackTimer = setInterval(poll, 3000);
+    this.emit();
+  }
+
+  private applyServerSnapshot(snap: any): void {
+    if (!isPlainObject(snap)) return;
+    this.setPartial({
+      connected: true,
+      connecting: false,
+      status: snap?.connection?.blocked ? 'blockiert' : 'live',
+      blocked: !!snap?.connection?.blocked,
+      detail: snap?.connection?.detail ?? 'Fallback aktiv',
+      mode: 'fallback',
+      lastMessageAt: Date.now(),
+    });
+    this.serverSnapshot = snap;
+  }
+
+  /** Letzter Stand aus der Ausweichroute (falls aktiv) */
+  private serverSnapshot: any = null;
+
+  private apply(topic: string, payload: any): void {
+    const before = this.topics[topic];
+    this.topics[topic] = isPlainObject(payload) || Array.isArray(payload) ? deepMerge(before, payload) : payload;
+    this.messages += 1;
+    this.lastMessageAt = Date.now();
+  }
+
+  private applyPayloadItems(items: any): number {
+    let applied = 0;
+    if (Array.isArray(items)) {
+      if (items.length >= 2 && typeof items[0] === 'string' && !Array.isArray(items[1])) {
+        this.apply(items[0], jsonMaybe(items[1]));
+        return 1;
+      }
+      for (const entry of items) applied += this.applyPayloadItems(entry);
+    } else if (isPlainObject(items)) {
+      const topic = items.T || items.Topic || items.topic;
+      if (topic) {
+        this.apply(String(topic), jsonMaybe('M' in items ? items.M : items.Payload));
+        applied += 1;
+      }
+    }
+    return applied;
+  }
+
+  private handleFrame(msg: any): void {
+    this.frames += 1;
+    const kind = msg?.type;
+    if (kind === 1) {
+      const target = String(msg?.target ?? '').toLowerCase();
+      const args = msg?.arguments;
+      if (target === 'feed' && Array.isArray(args) && args.length > 0) {
+        if (args.length >= 2 && typeof args[0] === 'string') this.apply(args[0], jsonMaybe(args[1]));
+        else this.applyPayloadItems(args);
+        this.emit();
+        return;
+      }
+      if (this.applyPayloadItems(args)) {
+        this.emit();
+        return;
+      }
+      for (const item of msg?.items ?? []) {
+        if (isPlainObject(item)) this.apply(String(item?.T ?? ''), jsonMaybe(item?.M));
+      }
+      this.emit();
+    } else if (kind === 3) {
+      if (msg?.error) {
+        this.detail = `Server: ${String(msg.error).slice(0, 120)}`;
+        this.emit();
+        return;
+      }
+      const result = jsonMaybe(msg?.result);
+      if (isPlainObject(result)) {
+        for (const topic of Object.keys(result)) this.apply(topic, jsonMaybe(result[topic]));
+      } else if (Array.isArray(result)) {
+        this.applyPayloadItems(result);
+      }
+      this.emit();
+    } else if (kind === 2) {
+      this.applyPayloadItems(msg?.item);
+      this.emit();
+    } else if (kind === 7) {
+      throw new Error(`Server hat geschlossen: ${msg?.error ?? 'ok'}`);
+    }
+  }
+
+  private topic(name: string): any {
+    return this.topics[name];
+  }
+
+  private drivers(): Record<string, any> {
+    const data = this.topic('DriverList');
+    if (isPlainObject(data)) return data;
+    if (Array.isArray(data)) {
+      const out: Record<string, any> = {};
+      data.forEach((item, i) => {
+        if (isPlainObject(item)) out[String(i)] = item;
+      });
+      return out;
+    }
+    return {};
+  }
+
+  private sectors(entry: Record<string, any>): SectorInfo[] {
+    const out: SectorInfo[] = [];
+    for (const index of [1, 2, 3]) {
+      const sector = entry[`Sector${index}`] ?? {};
+      out.push({
+        index,
+        value: sector?.Value ?? null,
+        previousValue: sector?.PreviousValue ?? null,
+        personalBest: !!sector?.PersonalBest,
+        segments: sector?.Segments ?? {},
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Reifensätze eines Fahrers – nur aus EINER Quelle, nie gemischt.
+   * F1 liefert die Lineup-Liste komplett (kein Delta); gemischte Zustände aus
+   * verschiedenen Aufrufen würden Geister-Stints erzeugen.
+   */
+  private stints(number: string): StintInfo[] {
+    const candidates: any[][] = [];
+    for (const source of ['TimingAppData', 'TimingData']) {
+      const data: any = this.topic(source);
+      const lines = isPlainObject(data) ? data.Lines : null;
+      if (!isPlainObject(lines)) continue;
+      const line = lines[String(number)];
+      if (!isPlainObject(line)) continue;
+      let block: any = line.Stints;
+      if (isPlainObject(block)) block = block.Lineup;
+      if (Array.isArray(block) && block.length > 0) candidates.push(block);
+    }
+    if (candidates.length === 0) return [];
+    const stints = candidates.reduce((a, b) => (b.length > a.length ? b : a));
+    return stints
+      .filter(isPlainObject)
+      .map((stint) => ({
+        compound: stint.Compound ?? null,
+        new: stint.New ?? null,
+        tyresAge: stint.TyresAge ?? null,
+        startLaps: stint.StartLaps ?? null,
+        totalLaps: stint.TotalLaps ?? null,
+        pitOut: stint.LapFlags === 'PitOut' || stint.StartLaps != null,
+        lapFlags: stint.LapFlags ?? null,
+      }));
+  }
+
+  /**
+   * Aktueller Reifensatz: der Satz mit LapFlags=PitOut (Boxenausfahrt) ist
+   * aktiv; fehlt das Flag, greift der zuletzt begonnene Satz.
+   */
+  private currentStint(number: string): StintInfo | null {
+    const stints = this.stints(number);
+    if (stints.length === 0) return null;
+    const flagged = stints.filter((s) => s.lapFlags === 'PitOut');
+    if (flagged.length > 0) return flagged[flagged.length - 1];
+    return stints.reduce((best, s) => ((s.startLaps ?? 0) > (best.startLaps ?? 0) ? s : best));
+  }
+
+  private speedTraps(entry: Record<string, any>) {
+    const speeds = entry.Speeds ?? {};
+    return {
+      i1: speeds?.I1?.Value ?? null,
+      i2: speeds?.I2?.Value ?? null,
+      st: speeds?.ST?.Value ?? null,
+    };
+  }
+
+  private raceControl(limit = 25): RaceControlMessage[] {
+    const data: any = this.topic('RaceControlMessages');
+    const messages = isPlainObject(data) ? data.Messages : data;
+    const items = isPlainObject(messages)
+      ? Object.values(messages)
+      : Array.isArray(messages)
+        ? messages
+        : [];
+    const out: RaceControlMessage[] = [];
+    for (const item of items) {
+      if (!isPlainObject(item)) continue;
+      out.push({
+        time: item.Utc ?? null,
+        category: item.Category ?? null,
+        flag: item.Flag ?? null,
+        scope: item.Scope ?? null,
+        message: item.Message ?? null,
+        driverNumber: String(item.RacingNumber ?? item.RelatedDriverNumber ?? ''),
+        status: item.Status ?? null,
+      });
+    }
+    out.sort((a, b) => String(b.time ?? '').localeCompare(String(a.time ?? '')));
+    return out.slice(0, limit);
+  }
+
+  private teamRadio(limit = 12): TeamRadioMessage[] {
+    const data: any = this.topic('TeamRadio');
+    let messages = isPlainObject(data) ? data.Messages : data;
+    if (isPlainObject(messages)) messages = Object.values(messages);
+    if (!Array.isArray(messages)) return [];
+    const out: TeamRadioMessage[] = [];
+    for (const item of messages) {
+      if (!isPlainObject(item)) continue;
+      out.push({
+        time: item.Utc ?? null,
+        driverNumber: item.RacingNumber ?? null,
+        recordingUrl: item.RecordingUrl ?? item.Path ?? null,
+      });
+    }
+    out.sort((a, b) => String(b.time ?? '').localeCompare(String(a.time ?? '')));
+    return out.slice(0, limit);
+  }
+
+  /** Kompakter, für die Oberfläche aufbereiteter Live-Zustand. */
+  snapshot(): LiveSnapshot {
+    if (this.mode === 'fallback' && isPlainObject(this.serverSnapshot)) {
+      return normalizeServerSnapshot(this.serverSnapshot, this.status, this.detail);
+    }
+
+    const connection: LiveConnectionInfo = {
+      connected: this.connected,
+      connecting: this.connecting,
+      status: this.status,
+      detail: this.detail,
+      blocked: this.blocked,
+      lastMessageAt: this.lastMessageAt,
+      messages: this.messages,
+      frames: this.frames,
+      connects: this.connects,
+      startedAt: this.startedAt,
+      topics: Object.keys(this.topics).filter((k) => {
+        const v = this.topics[k];
+        return v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0);
+      }),
+      mode: this.mode,
+    };
+
+    const sessionInfo: any = this.topic('SessionInfo') ?? {};
+    const meeting: any = sessionInfo?.Meeting ?? {};
+    const sessionData: any = this.topic('SessionData') ?? {};
+    const statusData: any = sessionData?.Status ?? {};
+    const lapCount: any = this.topic('LapCount') ?? {};
+    const clock: any = this.topic('ExtrapolatedClock') ?? {};
+    const track: any = this.topic('TrackStatus') ?? {};
+    const weather: any = this.topic('WeatherData') ?? {};
+    const timing: any = this.topic('TimingData') ?? {};
+    const stats: any = this.topic('TimingStats') ?? {};
+    const drivers = this.drivers();
+
+    const lines = isPlainObject(timing) ? timing.Lines : null;
+    const statsLines = isPlainObject(stats) ? stats.Lines : null;
+
+    const rows: LiveRow[] = [];
+    if (isPlainObject(lines)) {
+      for (const number of Object.keys(lines)) {
+        const entry = lines[number];
+        if (!isPlainObject(entry)) continue;
+        const driver: any = drivers[String(number)] ?? {};
+        const stat: any = isPlainObject(statsLines) ? statsLines[String(number)] ?? {} : {};
+        const best: any = stat?.BestLapTime ?? {};
+        rows.push({
+          position: entry.Position ?? null,
+          number: String(number),
+          code: driver?.Tla ?? driver?.Line ?? '',
+          name:
+            [driver?.FirstName, driver?.LastName].filter(Boolean).join(' ') ||
+            driver?.LastName ||
+            String(number),
+          team: driver?.TeamName ?? driver?.TeamColour ?? '',
+          teamColour: driver?.TeamColour ?? '',
+          country: driver?.CountryCode ?? '',
+          gapToLeader: entry.GapToLeader ?? null,
+          interval: isPlainObject(entry.IntervalToPositionAhead) ? entry.IntervalToPositionAhead : {},
+          laps: entry.NumberOfLaps ?? null,
+          lastLap: isPlainObject(entry.LastLapTime) ? entry.LastLapTime.Value ?? null : null,
+          bestLap: isPlainObject(best) ? best.Value ?? null : null,
+          sectors: this.sectors(entry),
+          speeds: this.speedTraps(entry),
+          inPit: !!entry.InPit,
+          pitOut: !!entry.PitOut,
+          retired: !!entry.Retired,
+          stopped: !!entry.Stopped,
+          knockedOut: !!entry.KnockedOut,
+          bestLapValid: entry.BestLapTimeValid ?? null,
+          tyre: this.currentStint(number),
+        });
+      }
+    }
+
+    // F1 liefert Positionen als TEXT ("1", "10", "22") – rein alphabetisch
+    // sortiert ergibt das 1, 10, 11, … 2, 20, 21, 22, 3 … Deshalb numerisch.
+    rows.sort((a, b) => {
+      const ka = posKey(a.position);
+      const kb = posKey(b.position);
+      if (ka[0] !== kb[0]) return ka[0] - kb[0];
+      return ka[1].localeCompare(kb[1]);
+    });
+
+    const countryField = meeting?.Country;
+    return {
+      connection,
+      session: {
+        type: sessionInfo?.SessionType ?? '',
+        name: sessionInfo?.SessionName ?? '',
+        country: isPlainObject(countryField) ? countryField.Name ?? countryField.Key ?? '' : String(countryField ?? ''),
+        circuit: meeting?.OfficialName ?? meeting?.Name ?? '',
+        status: statusData?.Status ?? sessionData?.SessionStatus ?? '',
+        startDate: sessionInfo?.StartDate ?? null,
+        endDate: sessionInfo?.EndDate ?? null,
+      },
+      lap: { current: lapCount?.CurrentLap ?? null, total: lapCount?.TotalLaps ?? null },
+      clock: {
+        utc: clock?.Utc ?? null,
+        remaining: clock?.Remaining ?? null,
+        extrapolating: !!clock?.Extrapolating,
+      },
+      trackStatus: isPlainObject(track) ? track.Status ?? null : (track as any) ?? null,
+      weather: {
+        airTemp: weather?.AirTemp ?? null,
+        trackTemp: weather?.TrackTemp ?? null,
+        humidity: weather?.Humidity ?? null,
+        pressure: weather?.Pressure ?? null,
+        windSpeed: weather?.WindSpeed ?? null,
+        windDirection: weather?.WindDirection ?? null,
+        rainfall: weather?.Rainfall ?? null,
+      },
+      rows,
+      raceControl: this.raceControl(),
+      teamRadio: this.teamRadio(),
+    };
+  }
+}
+
+/** Sortierschlüssel für Positionen: Zahl zuerst, Rest nach hinten. */
+export function posKey(position: any): [number, string] {
+  const raw = String(position ?? '').trim();
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isFinite(parsed) && /^-?\d+$/.test(raw)) return [parsed, ''];
+  return [999, raw];
+}
+
+/**
+ * Bringt die Antwort des eigenen Servers (/api/live) in dasselbe Format.
+ * snake_case -> camelCase, damit die Oberfläche nur eine Variante kennt.
+ */
+function normalizeServerSnapshot(snap: any, status: LiveStatus, detail: string): LiveSnapshot {
+  const conn = snap?.connection ?? {};
+  const rows: LiveRow[] = Array.isArray(snap?.rows)
+    ? snap.rows.map((r: any) => ({
+        position: r.position ?? null,
+        number: String(r.number ?? ''),
+        code: r.code ?? '',
+        name: r.name ?? String(r.number ?? ''),
+        team: r.team ?? '',
+        teamColour: r.team_colour ?? '',
+        country: r.country ?? '',
+        gapToLeader: r.gap_to_leader ?? null,
+        interval: r.interval ?? {},
+        laps: r.laps ?? null,
+        lastLap: r.last_lap ?? null,
+        bestLap: r.best_lap ?? null,
+        sectors: Array.isArray(r.sectors)
+          ? r.sectors.map((s: any, i: number) => ({
+              index: s.index ?? i + 1,
+              value: s.value ?? null,
+              previousValue: s.previous_value ?? null,
+              personalBest: !!s.personal_best,
+              segments: s.segments ?? {},
+            }))
+          : [],
+        speeds: { i1: r.speeds?.i1 ?? null, i2: r.speeds?.i2 ?? null, st: r.speeds?.st ?? null },
+        inPit: !!r.in_pit,
+        pitOut: !!r.pit_out,
+        retired: !!r.retired,
+        stopped: !!r.stopped,
+        knockedOut: !!r.knocked_out,
+        bestLapValid: r.best_lap_valid ?? null,
+        tyre: r.tyre
+          ? {
+              compound: r.tyre.compound ?? null,
+              new: r.tyre.new ?? null,
+              tyresAge: r.tyre.tyres_age ?? null,
+              startLaps: r.tyre.start_laps ?? null,
+              totalLaps: r.tyre.total_laps ?? null,
+              pitOut: !!r.tyre.pit_out,
+              lapFlags: r.tyre.lap_flags ?? null,
+            }
+          : null,
+      }))
+    : [];
+  rows.sort((a, b) => {
+    const ka = posKey(a.position);
+    const kb = posKey(b.position);
+    if (ka[0] !== kb[0]) return ka[0] - kb[0];
+    return ka[1].localeCompare(kb[1]);
+  });
+
+  return {
+    connection: {
+      connected: !!conn.connected,
+      connecting: !!conn.connecting,
+      status,
+      detail: detail || conn.detail || '',
+      blocked: !!conn.blocked,
+      lastMessageAt: conn.last_message_at ? Date.parse(conn.last_message_at) : null,
+      messages: conn.messages ?? 0,
+      frames: conn.frames ?? 0,
+      connects: conn.connects ?? 0,
+      startedAt: conn.started_at ? Date.parse(conn.started_at) : null,
+      topics: conn.topics ?? [],
+      mode: 'fallback',
+    },
+    session: {
+      type: snap?.session?.type ?? '',
+      name: snap?.session?.name ?? '',
+      country: snap?.session?.country ?? '',
+      circuit: snap?.session?.circuit ?? '',
+      status: snap?.session?.status ?? '',
+      startDate: snap?.session?.start_date ?? null,
+      endDate: snap?.session?.end_date ?? null,
+    },
+    lap: { current: snap?.lap?.current ?? null, total: snap?.lap?.total ?? null },
+    clock: {
+      utc: snap?.clock?.utc ?? null,
+      remaining: snap?.clock?.remaining ?? null,
+      extrapolating: false,
+    },
+    trackStatus: snap?.track_status ?? null,
+    weather: {
+      airTemp: snap?.weather?.air_temp ?? null,
+      trackTemp: snap?.weather?.track_temp ?? null,
+      humidity: snap?.weather?.humidity ?? null,
+      pressure: snap?.weather?.pressure ?? null,
+      windSpeed: snap?.weather?.wind_speed ?? null,
+      windDirection: snap?.weather?.wind_direction ?? null,
+      rainfall: snap?.weather?.rainfall ?? null,
+    },
+    rows,
+    raceControl: Array.isArray(snap?.race_control)
+      ? snap.race_control.map((m: any) => ({
+          time: m.time ?? null,
+          category: m.category ?? null,
+          flag: m.flag ?? null,
+          scope: m.scope ?? null,
+          message: m.message ?? null,
+          driverNumber: String(m.driver_number ?? ''),
+          status: m.status ?? null,
+        }))
+      : [],
+    teamRadio: Array.isArray(snap?.team_radio)
+      ? snap.team_radio.map((m: any) => ({
+          time: m.time ?? null,
+          driverNumber: m.driver_number ?? null,
+          recordingUrl: m.recording_url ?? null,
+        }))
+      : [],
+  };
+}
+
+export const liveClient = new LiveTimingClient();

@@ -1,0 +1,121 @@
+/**
+ * F1 Race Radar – iPhone-App
+ *
+ * Vier Bereiche: Übersicht · Termine · Live-Timing · Einstellungen.
+ * Die Navigation ist bewusst ohne Zusatzbibliothek gebaut (weniger Abhängigkeiten
+ * = weniger Fehlerquellen beim Bauen für TestFlight).
+ */
+
+import * as Notifications from 'expo-notifications';
+import { StatusBar } from 'expo-status-bar';
+import React, { useEffect, useState } from 'react';
+import { Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+
+import { Loader } from './src/components/ui';
+import { EinstellungenScreen } from './src/screens/Einstellungen';
+import { LiveScreen } from './src/screens/Live';
+import { TermineScreen } from './src/screens/Termine';
+import { UebersichtScreen } from './src/screens/Uebersicht';
+import { configureNotifications } from './src/lib/notifications';
+import { useAppState } from './src/state/useAppState';
+import { colors, fonts, spacing } from './src/theme';
+
+type TabKey = 'uebersicht' | 'termine' | 'live' | 'einstellungen';
+
+const TABS: Array<{ key: TabKey; label: string; icon: string }> = [
+  { key: 'uebersicht', label: 'Übersicht', icon: '🏁' },
+  { key: 'termine', label: 'Termine', icon: '📅' },
+  { key: 'live', label: 'Live', icon: '⚡' },
+  { key: 'einstellungen', label: 'Mehr', icon: '⚙️' },
+];
+
+export default function App(): React.JSX.Element {
+  const state = useAppState();
+  const [tab, setTab] = useState<TabKey>('uebersicht');
+
+  // Tippen auf eine Erinnerung -> Live-Timing öffnen
+  useEffect(() => {
+    configureNotifications();
+
+    const openFromResponse = (response: Notifications.NotificationResponse | null) => {
+      const data = response?.notification?.request?.content?.data as any;
+      if (data?.goLive) setTab('live');
+    };
+
+    const sub = Notifications.addNotificationResponseReceivedListener(openFromResponse);
+    void Notifications.getLastNotificationResponseAsync().then(openFromResponse).catch(() => {});
+    return () => sub.remove();
+  }, []);
+
+  const liveActive = state.live.connection.connected || state.liveAutoWindow.active;
+
+  if (!state.ready && state.loading) {
+    return (
+      <SafeAreaView style={styles.boot}>
+        <StatusBar style="light" />
+        <Text style={styles.bootTitle}>F1 Race Radar</Text>
+        <Loader label="Kalender wird geladen …" />
+      </SafeAreaView>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.root}>
+      <StatusBar style="light" />
+
+      <View style={styles.body}>
+        {tab === 'uebersicht' && (
+          <UebersichtScreen state={state} onOpenLive={() => setTab('live')} onOpenCalendar={() => setTab('termine')} />
+        )}
+        {tab === 'termine' && <TermineScreen state={state} onOpenLive={() => setTab('live')} />}
+        {tab === 'live' && <LiveScreen state={state} />}
+        {tab === 'einstellungen' && <EinstellungenScreen state={state} />}
+      </View>
+
+      <View style={styles.tabBar}>
+        {TABS.map((t) => {
+          const active = tab === t.key;
+          return (
+            <Pressable key={t.key} style={styles.tab} onPress={() => setTab(t.key)}>
+              <View style={styles.tabIconWrap}>
+                <Text style={[styles.tabIcon, active ? styles.tabIconActive : null]}>{t.icon}</Text>
+                {t.key === 'live' && liveActive && <View style={styles.liveBadge} />}
+              </View>
+              <Text style={[styles.tabLabel, active ? styles.tabLabelActive : null]}>{t.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.bg },
+  boot: { flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center', gap: spacing.md },
+  bootTitle: { color: colors.text, fontSize: fonts.title, fontWeight: '900' },
+  body: { flex: 1 },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: colors.bgElevated,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: spacing.sm,
+    paddingBottom: Platform.OS === 'ios' ? spacing.xl : spacing.md,
+  },
+  tab: { flex: 1, alignItems: 'center', gap: 3 },
+  tabIconWrap: { position: 'relative' },
+  tabIcon: { fontSize: 20, opacity: 0.55 },
+  tabIconActive: { opacity: 1 },
+  tabLabel: { color: colors.textFaint, fontSize: fonts.tiny, fontWeight: '600' },
+  tabLabelActive: { color: colors.accent },
+  liveBadge: {
+    position: 'absolute',
+    top: -1,
+    right: -6,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.green,
+  },
+});

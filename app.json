@@ -1,0 +1,58 @@
+{
+  "expo": {
+    "name": "F1 Race Radar",
+    "slug": "f1-race-radar",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "scheme": "f1radar",
+    "backgroundColor": "#0b0f14",
+    "primaryColor": "#e10600",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "at.dronepix.f1radar",
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "CFBundleDisplayName": "F1 Radar",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false
+        }
+      },
+      "config": {
+        "usesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "at.dronepix.f1radar",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#0b0f14",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#e10600"
+        }
+      ]
+    ],
+    "extra": {
+      "tvProgrammeUrl": "https://radarf1.dronepix.at/epg.php",
+      "webAppUrl": "https://radarf1.dronepix.at/",
+      "eas": {
+        "projectId": "d57cc8a7-cb98-4a9b-920d-d6ffe6e545ec"
+      }
+    },
+    "owner": "dejay58"
+  }
+}
