@@ -44,6 +44,9 @@ const TOPICS = [
   'LapCount',
   'TimingData',
   'TeamRadio',
+  // zlib-komprimierte Ströme: Streckenkarte (GPS) und Telemetrie am Auto
+  'PositionZ',
+  'CarDataZ',
 ];
 
 export type LiveStatus = 'aus' | 'verbinde' | 'live' | 'fehler' | 'blockiert' | 'fallback';
@@ -599,6 +602,22 @@ export class LiveTimingClient {
 
   private applyServerSnapshot(snap: any): void {
     if (!isPlainObject(snap)) return;
+    // Pitwall-Format erkennen (Backup vom Webspace): drivers/session/mode
+    if ('drivers' in snap && 'session' in snap && 'mode' in snap) {
+      this.pitwallSnapshot = snap;
+      this.serverSnapshot = null;
+      this.setPartial({
+        connected: true,
+        connecting: false,
+        status: 'live',
+        blocked: false,
+        detail: 'Backup: Pitwall-Zustand vom Webspace',
+        mode: 'fallback',
+        lastMessageAt: Date.now(),
+      });
+      return;
+    }
+    this.pitwallSnapshot = null;
     this.setPartial({
       connected: true,
       connecting: false,
@@ -613,6 +632,12 @@ export class LiveTimingClient {
 
   /** Letzter Stand aus der Ausweichroute (falls aktiv) */
   private serverSnapshot: any = null;
+
+  /**
+   * Falls die Ausweichroute den fertigen Pitwall-Zustand liefert (Webspace-
+   * Backup), liegt er hier – die Pitwall-Engine übernimmt ihn dann 1:1.
+   */
+  pitwallSnapshot: any = null;
 
   private apply(topic: string, payload: any): void {
     const before = this.topics[topic];

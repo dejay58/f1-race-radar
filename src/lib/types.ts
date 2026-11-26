@@ -90,6 +90,8 @@ export interface Settings {
   reminderOverrides: Record<string, boolean>;
   /** Live-Daten zur Not über den eigenen Server holen */
   useFallbackServer: boolean;
+  /** Signalton beim Wechsel auf Gelb / Safety Car / VSC / Rot */
+  flagSounds: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -106,6 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   broadcasterFilter: [],
   reminderOverrides: {},
   useFallbackServer: true,
+  flagSounds: true,
 };
 
 /** Rohdaten des Kalender-APIs (jolpica / Ergast-Format) */

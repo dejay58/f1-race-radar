@@ -45,7 +45,8 @@
           "color": "#e10600",
           "enableRemoteNotifications": false
         }
-      ]
+      ],
+      "expo-audio"
     ],
     "extra": {
       "tvProgrammeUrl": "https://radarf1.dronepix.at/epg.php",

@@ -154,10 +154,16 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
           onChange={(v) => void state.updateSettings({ liveAutoConnect: v })}
         />
         <Toggle
-          label="Ausweichroute über eigenen Server"
-          hint="Greift nur, wenn die direkte Verbindung abgewiesen wird"
+          label="Backup über Webspace"
+          hint="Greift nur, wenn die direkte Verbindung scheitert: fertiger Pitwall-Stand von ki.dronepix.at"
           value={s.useFallbackServer}
           onChange={(v) => void state.updateSettings({ useFallbackServer: v })}
+        />
+        <Toggle
+          label="Flaggen-Töne"
+          hint="Signalton beim Wechsel auf Gelb, Safety Car, VSC oder Rot"
+          value={s.flagSounds}
+          onChange={(v) => void state.updateSettings({ flagSounds: v })}
         />
         <View style={{ height: spacing.md }} />
         <Stepper

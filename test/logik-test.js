@@ -359,3 +359,62 @@ if (fail.length > 0) {
   process.exit(1);
 }
 })();
+
+/* ---------------- Pitwall: Formate + Engine ---------------- */
+const fmt = require('/tmp/tsout/pitwall/format.js');
+const { PitwallEngine } = require('/tmp/tsout/pitwall/engine.js');
+const zlib = require('zlib');
+
+const check = (name, cond) => test(name, () => assert.ok(cond, 'Bedingung nicht erfüllt'));
+
+check('lapGap: Runden-Wert wird zu 1L', fmt.lapGap('1 Lap') === '1L' && fmt.lapGap('+0.859') === '+0.859' && fmt.lapGap(null) === '');
+check('fmtClock: 75 s -> 01:15', fmt.fmtClock(75) === '01:15' && fmt.fmtClock(null) === '--:--' && fmt.fmtClock(3725) === '1:02:05');
+check('fmtDur: Tage/Stunden/Minuten', fmt.fmtDur(90061) === '1 T 01:01' && fmt.fmtDur(3725) === '1:02:05' && fmt.fmtDur(245) === '04:05');
+check('windArrow: 90 Grad -> Pfeil rechts', fmt.windArrow(90).startsWith('→'));
+check('statusCls: Codes 1/2/3', fmt.statusCls(1) === 'purple' && fmt.statusCls(2) === 'green' && fmt.statusCls(3) === 'yellow' && fmt.statusCls(9) === '');
+check('miniCls: nur 1..4', fmt.miniCls(4) === 'm4' && fmt.miniCls(7) === '');
+check('tyreLetter + Farbe', fmt.tyreLetter('SOFT') === 'S' && fmt.tyreColor('WET') === '#3aa0ff');
+check('parseClock: 01:00:00 -> 3600', fmt.parseClock('01:00:00') === 3600 && fmt.parseClock('05:00') === 300);
+check('lapSec: 1:36.450', Math.abs(fmt.lapSec('1:36.450') - 96.45) < 1e-9);
+
+const demoJson = require('../assets/pitwall-demo.json');
+const eng = new PitwallEngine();
+eng.ingestSnapshot(demoJson, 'demo');
+let st = eng.state();
+check('Demo: 22 Fahrer übernommen', st.drivers.length === 22 && st.mode === 'demo');
+check('Demo: Sortierung nach Position', st.drivers[0].pos === 1 && st.drivers[21].pos === 22);
+check('Demo: Session + Flagge', st.session.flag.cls === 'chequered' && st.session.lap.total === 50);
+
+const eng2 = new PitwallEngine();
+const posJson = { Position: [{ RacingNumber: '44', X: 100, Y: 200 }, { RacingNumber: '33', X: 120, Y: 210 }] };
+const posZ = zlib.deflateSync(Buffer.from(JSON.stringify(posJson))).toString('base64');
+const topics = {
+  DriverList: { '44': { Tla: 'HAM', TeamName: 'Mercedes', TeamColor: '00d2be', FirstName: 'Lewis', LastName: 'Hamilton' } },
+  TimingData: { Lines: { '44': { Position: '1', GapToLeader: '', IntervalToPositionAhead: { Value: '' }, LastLapTime: { Value: '1:30.000', Status: 2 }, BestLapTime: { Value: '1:29.500', Status: 1 }, Sector1: { Value: '30.000', Status: 2, Segments: { 0: { Status: 2 }, 1: { Status: 3 } } }, Sector2: { Value: '31.000', Status: 3 }, Sector3: { Value: '28.500', Status: 3 }, Speeds: { ST: { Value: '300' }, FL: { Value: '280' } }, InPit: false } } },
+  TimingAppData: { Lines: { '44': { GridPos: '3', Stints: [{ Compound: 'SOFT', TotalLapCount: 5, LapFlags: 'PitOut', New: true }] } } },
+  SessionInfo: { Meeting: { Name: 'Qatar', OfficialName: 'Lusail' }, SessionName: 'Qualifying', SessionType: 'Qualifying' },
+  LapCount: { CurrentLap: '7', TotalLaps: '57' },
+  ExtrapolatedClock: { Remaining: '01:00:00' },
+  TrackStatus: { Status: '2' },
+  WeatherData: { AirTemp: '24.5', TrackTemp: '31.2', Humidity: '40', Pressure: '1013', WindSpeed: '2.4', WindDirection: '90', Rainfall: '0' },
+  RaceControlMessages: { Messages: [{ Utc: '2026-11-28T17:00:00', Flag: 'YELLOW', Category: 'Flag', Message: 'Gelb Sektor 2', Lap: 3, Sector: 2 }] },
+  TeamRadio: { Catches: [{ RacingNumber: '44', Utc: '2026-11-28T17:05:00', Path: '/static/2026/radio/44.mp3' }] },
+  PositionZ: posZ,
+};
+eng2.sync(topics, { connected: true, status: 'live', mode: 'direct', lastMessageAt: Date.now(), detail: '', error: '' });
+st = eng2.state();
+check('Engine: Modus live bei Daten', st.mode === 'live');
+check('Engine: Fahrer-Felder', st.drivers.length === 1 && st.drivers[0].tla === 'HAM' && st.drivers[0].grid === 3);
+check('Engine: Sektor-Klassen + Mini', st.drivers[0].sectors[0].cls === 'green' && JSON.stringify(st.drivers[0].sectors[0].mini) === '[2,3]');
+check('Engine: Beste Runde purple + Stern', st.drivers[0].bestCls === 'purple' && st.drivers[0].fastest === true);
+check('Engine: Letzte Runde green', st.drivers[0].lastCls === 'green');
+check('Engine: Reifen SOFT 5 Runden', !!st.drivers[0].tyre && st.drivers[0].tyre.compound === 'SOFT' && st.drivers[0].tyre.age === 5);
+check('Engine: Speedtraps ST+FL', st.drivers[0].speeds.ST === '300' && st.drivers[0].speeds.FL === '280');
+check('Engine: Flagge gelb bei TrackStatus 2', st.session.flag.cls === 'yellow');
+check('Engine: Uhr 3600 s', st.session.clockRemaining === 3600);
+check('Engine: Runde 7/57', st.session.lap.current === 7 && st.session.lap.total === 57);
+check('Engine: Race-Control-Klasse gelb', st.raceControl[0].cls === 'yellow' && st.raceControl[0].lap === 3);
+check('Engine: Funk-URL absolut', st.radio[0].url === 'https://livetiming.formula1.com/static/2026/radio/44.mp3');
+check('Engine: GPS aus PositionZ entpackt', st.cars.length === 2 && st.feed.hasPosition === true);
+check('Engine: Wetter übernommen', !!st.weather && st.weather.track === 31.2 && st.weather.windDir === 90);
+check('Engine: Flaggen-Ton einmalig gemeldet', eng2.consumeFlagSound() === 'yellow' && eng2.consumeFlagSound() === null);

@@ -27,7 +27,8 @@ import { DEFAULT_SETTINGS, type Session, type Settings } from '../lib/types';
 const TV_URL =
   (Constants.expoConfig?.extra as any)?.tvProgrammeUrl ?? 'https://radarf1.dronepix.at/epg.php';
 const FALLBACK_LIVE_URL =
-  (Constants.expoConfig?.extra as any)?.fallbackLiveUrl ?? 'https://radarf1.dronepix.at/api/live';
+  (Constants.expoConfig?.extra as any)?.fallbackLiveUrl ??
+  'https://ki.dronepix.at/F1Pitwall/api/state';
 
 export interface AppState {
   ready: boolean;
