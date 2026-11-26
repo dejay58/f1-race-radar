@@ -14,6 +14,7 @@ import {
   parseClock,
   statusCls,
 } from './format';
+import { viennaOffsetMs } from '../time';
 import {
   EMPTY_STATE,
   type PCar,
@@ -133,8 +134,19 @@ const STATUS_DE: Record<string, string> = {
   Cancelled: 'ABGESAGT',
 };
 
-function rcCls(flag: string, category: string): string {
-  const f = String(flag ?? '').toUpperCase();
+/** UTC-Zeitstempel der Rennleitung -> Wiener Uhrzeit HH:MM:SS. */
+function viennaHMS(utcIso: string): string {
+  // F1 liefert UTC ohne Endung – explizit als UTC markieren, sonst
+  // interpretiert das Gerät den Wert als eigene Zeitzone.
+  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(utcIso) ? `${utcIso}Z` : utcIso;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return utcIso.slice(0, 8);
+  const t = new Date(ms + viennaOffsetMs(ms));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`;
+}
+
+function rcCls(flag: string, category: string): string {  const f = String(flag ?? '').toUpperCase();
   if (f.includes('RED')) return 'red';
   if (f.includes('SC') && f.includes('V')) return 'vsc';
   if (f === 'SC' || f.includes('SAFETY')) return 'sc';
@@ -643,7 +655,7 @@ export class PitwallEngine {
       const utc = String(m.Utc ?? '');
       out.push({
         utc,
-        local: utc.length > 10 ? utc.slice(11, 19) : utc.slice(0, 8),
+        local: viennaHMS(utc),
         lap: num(m.Lap),
         sector: num(m.Sector),
         num: num(m.RacingNumber ?? m.RelatedDriverNumber),

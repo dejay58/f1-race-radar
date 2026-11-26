@@ -14,13 +14,13 @@ import {
   CLS_COLOR,
   contrastText,
   fmtDur,
-  fmtTimeLocal,
   lapSec,
   tyreColor,
   tyreLetter,
   windArrow,
 } from '../../lib/pitwall/format';
 import type { PitwallState } from '../../lib/pitwall/types';
+import { fmtDayShort, fmtFull, fmtTime } from '../../lib/time';
 import { colors, fonts, radius, spacing } from '../../theme';
 
 export function CardShell({
@@ -171,7 +171,7 @@ export function RadioCard({ s }: { s: PitwallState }) {
           </TouchableOpacity>
           <Text style={styles.radioTla}>{r.tla || `#${r.num}`}</Text>
           <Text style={styles.radioLabel}>Team Radio</Text>
-          <Text style={styles.radioTime}>{fmtTimeLocal(r.time)}</Text>
+          <Text style={styles.radioTime}>{fmtTime(Date.parse(r.time))}</Text>
         </View>
       ))}
     </View>
@@ -379,8 +379,6 @@ export function NextCard({ s, tick }: { s: PitwallState; tick: number }) {
   const diff = d.getTime() - Date.now();
   const cd = diff <= 0 ? (s.session.status === 'Started' ? 'LÄUFT' : 'STARTET JETZT') : fmtDur(diff / 1000);
   const hot = diff > 0 && diff < 30 * 60 * 1000 && s.mode !== 'live';
-  const pad = (x: number) => String(x).padStart(2, '0');
-  const when = `${['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][d.getDay()]}, ${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   return (
     <View style={{ gap: 6 }}>
       <Text style={[styles.countdown, hot && { color: colors.accent }]}>{cd}</Text>
@@ -389,18 +387,18 @@ export function NextCard({ s, tick }: { s: PitwallState; tick: number }) {
         {n.kind} · {n.raceName}
       </Text>
       <Text style={styles.hint}>
-        {when} Ortszeit · {n.circuit || ''}
+        {fmtFull(d.getTime())} Wiener Zeit · {n.circuit || ''}
       </Text>
       {sc.weekend.length > 0 && (
         <View style={{ gap: 3, marginTop: 4 }}>
           {sc.weekend.map((w, i) => {
-            const wd = new Date(w.utc);
+            const wd = Date.parse(w.utc);
             const isNext = n.utc === w.utc;
             return (
               <View key={i} style={styles.wkRow}>
                 <Text style={[styles.wkKind, isNext && { color: colors.accent, fontWeight: '800' }]}>{w.kind}</Text>
                 <Text style={styles.wkTime}>
-                  {['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][wd.getDay()]} {pad(wd.getDate())}.{pad(wd.getMonth() + 1)} {pad(wd.getHours())}:{pad(wd.getMinutes())}
+                  {fmtDayShort(wd)} {fmtTime(wd)}
                 </Text>
               </View>
             );

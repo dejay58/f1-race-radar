@@ -428,3 +428,6 @@ test('soundValueFor: Datei bzw. default', () => {
   assert.strictEqual(rs.soundValueFor(null), 'default');
   assert.strictEqual(rs.soundValueFor('unbekannt'), 'default');
 });
+
+/* ---------------- Wiener Zeit in der Pitwall ---------------- */
+check('Race-Control-Zeit wird Wiener Zeit', st.raceControl[0].local === '18:00:00');

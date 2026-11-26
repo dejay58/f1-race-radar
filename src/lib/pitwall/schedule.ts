@@ -43,11 +43,11 @@ export function buildSchedule(sessions: Session[], nowMs: number): PSchedule {
   };
 }
 
-function parseStandings(json: any, listKey: string): PStanding[] {
+function parseStandings(json: any, listKey: string, rowKey: string): PStanding[] {
   const list = json?.MRData?.StandingsTable?.[listKey] ?? [];
   const out: PStanding[] = [];
   for (const entry of list) {
-    const row = entry?.StandingsLists?.[0]?.DriverStandings ?? entry?.StandingsLists?.[0]?.ConstructorStandings;
+    const row = entry?.[rowKey];
     if (!Array.isArray(row)) continue;
     for (const r of row) {
       out.push({
@@ -75,17 +75,17 @@ export async function loadStandings(season: number, force = false): Promise<{ wm
   } catch {
     /* Cache egal */
   }
-  const grab = async (path: string, listKey: string) => {
+  const grab = async (path: string, listKey: string, rowKey: string) => {
     const urls = [
       `https://api.jolpi.ca/ergast/f1/${season}/${path}.json`,
-      `https://radarf1.dronepix.at/kalender-standings.php?p=${path}&s=${season}`,
+      `https://radarf1.dronepix.at/kalender.php?standings=${path}&season=${season}`,
     ];
     for (const url of urls) {
       try {
         const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
         if (!res.ok) continue;
         const json = await res.json();
-        const list = parseStandings(json, listKey);
+        const list = parseStandings(json, listKey, rowKey);
         if (list.length) return list;
       } catch {
         /* nächste Quelle */
@@ -93,7 +93,10 @@ export async function loadStandings(season: number, force = false): Promise<{ wm
     }
     return [] as PStanding[];
   };
-  const [wm, wmTeams] = await Promise.all([grab('driverStandings', 'StandingsLists'), grab('constructorStandings', 'StandingsLists')]);
+  const [wm, wmTeams] = await Promise.all([
+    grab('driverStandings', 'StandingsLists', 'DriverStandings'),
+    grab('constructorStandings', 'ConstructorStandingsLists', 'ConstructorStandings'),
+  ]);
   const fetched = new Date().toISOString();
   try {
     await AsyncStorage.setItem(CACHE_KEY, JSON.stringify({ season, t: Date.now(), wm, wmTeams, fetched }));
