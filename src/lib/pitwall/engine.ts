@@ -445,7 +445,7 @@ export class PitwallEngine {
         windSpeed: round1(w.WindSpeed),
         windDir: Math.round(num(w.WindDirection) ?? 0),
       };
-      if (now - this.lastWeatherAt > 20000) {
+      if (now - this.lastWeatherAt > 20000 && st.weather.track != null) {
         this.lastWeatherAt = now;
         const hist = this.current.weatherHist.slice();
         hist.push({

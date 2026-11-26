@@ -140,7 +140,7 @@ export function TimingTower({
       <View style={styles.head}>
         <Text style={styles.headTitle}>TIMING</Text>
         <Text style={styles.headSub} numberOfLines={1}>
-          {[state.session.circuit, state.weather ? `Strecke ${state.weather.track}°C` : '']
+          {[state.session.circuit, state.weather?.track != null ? `Strecke ${state.weather.track}°C` : '']
             .filter(Boolean)
             .join(' · ')}
         </Text>

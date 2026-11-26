@@ -67,6 +67,8 @@ function raceToWeekend(race: ErgastRace, source: string): RaceWeekend | null {
   const country = race.Circuit?.Location?.country ?? '';
   const locality = race.Circuit?.Location?.locality ?? '';
   const circuit = race.Circuit?.circuitName ?? '';
+  const lat = Number.parseFloat(race.Circuit?.Location?.lat ?? '');
+  const lon = Number.parseFloat(race.Circuit?.Location?.long ?? '');
   const raceNameDe = raceNameGerman(race.raceName, country, locality);
   const broadcaster = broadcasterFor(season, utcDateKey(raceStart));
 
@@ -92,6 +94,8 @@ function raceToWeekend(race: ErgastRace, source: string): RaceWeekend | null {
       countryDe: countryDe(country),
       locality,
       circuit,
+      lat: Number.isFinite(lat) ? lat : null,
+      lon: Number.isFinite(lon) ? lon : null,
       broadcaster,
       broadcasterConfirmed: false,
       reminderEnabled: true,

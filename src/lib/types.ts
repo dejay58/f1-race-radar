@@ -35,6 +35,9 @@ export interface Session {
   countryDe: string;
   locality: string;
   circuit: string;
+  /** Streckenkoordinaten für den Wetter-Fallback (Open-Meteo) */
+  lat: number | null;
+  lon: number | null;
   /** ORF 1 oder ServusTV – null, wenn unbekannt */
   broadcaster: string | null;
   /** true, wenn der Sender im TV-Programm bestätigt wurde */

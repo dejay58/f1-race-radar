@@ -56,12 +56,15 @@ export interface PDriver {
 
 export interface PWeather {
   air: number;
-  track: number;
+  /** Asphalttemperatur – Open-Meteo liefert keine, dann null */
+  track: number | null;
   humidity: number;
   pressure: number;
   rainfall: number;
   windSpeed: number;
   windDir: number;
+  /** 'f1' = offizielle Streckensensoren, 'meteo' = Open-Meteo-Fallback */
+  source?: 'f1' | 'meteo';
 }
 
 export interface PRaceControl {

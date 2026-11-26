@@ -431,3 +431,19 @@ test('soundValueFor: Datei bzw. default', () => {
 
 /* ---------------- Wiener Zeit in der Pitwall ---------------- */
 check('Race-Control-Zeit wird Wiener Zeit', st.raceControl[0].local === '18:00:00');
+
+/* ---------------- Wetter-Fallback (Open-Meteo) ---------------- */
+const meteo = require('/tmp/tsout/pitwall/meteo.js');
+test('Open-Meteo-Mapping: Luft/Wind/Regen/Quelle', () => {
+  const w = meteo.mapOpenMeteo({ current: { temperature_2m: 24.53, relative_humidity_2m: 41, pressure_msl: 1013.2, wind_speed_10m: 8.6, wind_direction_10m: 92, precipitation: 0 } });
+  assert.strictEqual(w.air, 24.5);
+  assert.strictEqual(w.track, null);
+  assert.strictEqual(w.humidity, 41);
+  assert.strictEqual(w.windSpeed, 8.6);
+  assert.strictEqual(w.windDir, 92);
+  assert.strictEqual(w.source, 'meteo');
+});
+test('Open-Meteo: unvollständige Antwort -> null', () => {
+  assert.strictEqual(meteo.mapOpenMeteo({}), null);
+  assert.strictEqual(meteo.mapOpenMeteo(null), null);
+});

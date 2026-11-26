@@ -68,11 +68,17 @@ export function WeatherCard({ s }: { s: PitwallState }) {
   return (
     <View style={[styles.grid, !w && { opacity: 0.55 }]}>
       <Cell k="Luft" v={w ? `${w.air}°` : '–'} />
-      <Cell k="Strecke" v={w ? `${w.track}°` : '–'} />
+      <Cell k="Strecke" v={w && w.track != null ? `${w.track}°` : '–'} />
       <Cell k="Feuchte" v={w ? `${w.humidity}%` : '–'} />
       <Cell k="Wind" v={w ? `${Math.round(w.windSpeed)} km/h ${windArrow(w.windDir)}` : '–'} />
       <Cell k="Regen" v={w ? (w.rainfall > 0 ? `🌧 ${w.rainfall}` : 'trocken') : '–'} rain={!!w && w.rainfall > 0} />
       <Cell k="Druck" v={w ? `${Math.round(w.pressure)} hPa` : '–'} />
+      {w?.source === 'meteo' && (
+        <Text style={styles.emptyNote}>
+          Streckenwetter von Open-Meteo – die Asphalttemperatur sendet die F1 erst, sobald eine
+          Session läuft; dann übernimmt automatisch der offizielle Wert.
+        </Text>
+      )}
     </View>
   );
 }

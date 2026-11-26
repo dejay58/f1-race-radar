@@ -31,8 +31,9 @@ import { liveClient } from '../lib/liveTiming';
 import { pitwallEngine } from '../lib/pitwall/engine';
 import { playFlagSound } from '../lib/pitwall/flagSound';
 import { fmtClock } from '../lib/pitwall/format';
+import { fetchTrackWeather } from '../lib/pitwall/meteo';
 import { buildSchedule, loadStandings } from '../lib/pitwall/schedule';
-import type { PRadio, PitwallState } from '../lib/pitwall/types';
+import type { PWeather, PRadio, PitwallState } from '../lib/pitwall/types';
 import type { AppState } from '../state/useAppState';
 import { colors, fonts, radius, spacing } from '../theme';
 
@@ -64,6 +65,7 @@ export function LiveScreen({ state }: { state: AppState }) {
     wmTeams: [],
     fetched: '',
   });
+  const [meteo, setMeteo] = useState<PWeather | null>(null);
   const demoRef = useRef(false);
   const clockBase = useRef<number | null>(null);
   const clockBaseAt = useRef(0);
@@ -136,6 +138,29 @@ export function LiveScreen({ state }: { state: AppState }) {
     return { ...base, wm: standings.wm, wmTeams: standings.wmTeams, wmFetched: standings.fetched };
   }, [state.sessions, standings, tick > 0 ? Math.floor(tick / 30) : 0]);
 
+  /* Wetter-Fallback: Open-Meteo an der Strecke, bis der F1-Feed selbst sendet */
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      if (pw.weather) return; // offizielle F1-Daten haben Vorrang
+      const now = Date.now();
+      const withCoords = state.sessions.filter((s) => s.lat != null && s.lon != null);
+      const target =
+        withCoords.find((s) => s.startUtc <= now && now <= s.startUtc + 4 * 3600 * 1000) ??
+        withCoords.filter((s) => s.startUtc > now - 3600 * 1000).sort((a, b) => a.startUtc - b.startUtc)[0];
+      if (!target) return;
+      void fetchTrackWeather(target.lat as number, target.lon as number).then((w) => {
+        if (alive && w) setMeteo(w);
+      });
+    };
+    load();
+    const t = setInterval(load, 10 * 60 * 1000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [pw.weather, state.sessions]);
+
   /* Team-Funk-Archiv wie im Web: Clips überleben Session-Kürzungen */
   const sessionKey = `${pw.session.meeting}|${pw.session.type}|${pw.session.startDate}`;
   useEffect(() => {
@@ -170,7 +195,15 @@ export function LiveScreen({ state }: { state: AppState }) {
     void AsyncStorage.setItem(RADIO_KEY, JSON.stringify({ key: sessionKey, clips: radio })).catch(() => undefined);
   }, [radio, sessionKey]);
 
-  const view: PitwallState = useMemo(() => ({ ...pw, radio, schedule }), [pw, radio, schedule]);
+  const view: PitwallState = useMemo(
+    () => ({
+      ...pw,
+      radio,
+      schedule,
+      weather: pw.weather ? { ...pw.weather, source: 'f1' as const } : meteo,
+    }),
+    [pw, radio, schedule, meteo],
+  );
 
   /* Sessions-Uhr mit lokalem Mitlauf-Takt (wie Web: >2,5 s Abweichung = Reset) */
   const server = view.session.clockRemaining;
@@ -209,7 +242,15 @@ export function LiveScreen({ state }: { state: AppState }) {
 
   const cards: Record<string, React.ReactNode> = {
     weather: (
-      <CardShell key="weather" id="weather" title="Wetter" sortMode={sortMode} onUp={() => move('weather', -1)} onDown={() => move('weather', 1)}>
+      <CardShell
+        key="weather"
+        id="weather"
+        title="Wetter"
+        sub={view.weather ? (view.weather.source === 'f1' ? 'F1 offiziell' : 'Open-Meteo · bis F1 sendet') : ''}
+        sortMode={sortMode}
+        onUp={() => move('weather', -1)}
+        onDown={() => move('weather', 1)}
+      >
         <WeatherCard s={view} />
       </CardShell>
     ),
