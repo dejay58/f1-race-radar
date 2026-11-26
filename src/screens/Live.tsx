@@ -8,8 +8,8 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import {
   CardShell,
@@ -36,6 +36,22 @@ import { buildSchedule, loadStandings } from '../lib/pitwall/schedule';
 import type { PWeather, PRadio, PitwallState } from '../lib/pitwall/types';
 import type { AppState } from '../state/useAppState';
 import { colors, fonts, radius, spacing } from '../theme';
+import type { Session } from '../lib/types';
+
+/** Saison für den WM-Stand: die nächste kommende Session, sonst Kalenderjahr. */
+function seasonFor(sessions: Session[], now: number): number {
+  return sessions.find((s) => s.startUtc > now)?.season ?? new Date(now).getUTCFullYear();
+}
+
+/** Session, deren Streckenwetter der Open-Meteo-Fallback zeigen soll. */
+function meteoTarget(sessions: Session[], now: number): Session | null {
+  const withCoords = sessions.filter((s) => s.lat != null && s.lon != null);
+  return (
+    withCoords.find((s) => s.startUtc <= now && now <= s.startUtc + 4 * 3600 * 1000) ??
+    withCoords.filter((s) => s.startUtc > now - 3600 * 1000).sort((a, b) => a.startUtc - b.startUtc)[0] ??
+    null
+  );
+}
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const DEMO_JSON = require('../../assets/pitwall-demo.json');
@@ -125,13 +141,15 @@ export function LiveScreen({ state }: { state: AppState }) {
 
   /* Zeitplan + WM-Stand (autark, mit Gerätespeicher-Cache) */
   useEffect(() => {
-    const season = new Date().getUTCFullYear();
+    const season = seasonFor(state.sessions, Date.now());
     void loadStandings(season).then(setStandings).catch(() => undefined);
     const t = setInterval(() => {
-      void loadStandings(season).then(setStandings).catch(() => undefined);
+      void loadStandings(seasonFor(state.sessions, Date.now()))
+        .then(setStandings)
+        .catch(() => undefined);
     }, 30 * 60 * 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [state.sessions]);
 
   const schedule = useMemo(() => {
     const base = buildSchedule(state.sessions, Date.now());
@@ -143,11 +161,7 @@ export function LiveScreen({ state }: { state: AppState }) {
     let alive = true;
     const load = () => {
       if (pw.weather) return; // offizielle F1-Daten haben Vorrang
-      const now = Date.now();
-      const withCoords = state.sessions.filter((s) => s.lat != null && s.lon != null);
-      const target =
-        withCoords.find((s) => s.startUtc <= now && now <= s.startUtc + 4 * 3600 * 1000) ??
-        withCoords.filter((s) => s.startUtc > now - 3600 * 1000).sort((a, b) => a.startUtc - b.startUtc)[0];
+      const target = meteoTarget(state.sessions, Date.now());
       if (!target) return;
       void fetchTrackWeather(target.lat as number, target.lon as number).then((w) => {
         if (alive && w) setMeteo(w);
@@ -160,6 +174,33 @@ export function LiveScreen({ state }: { state: AppState }) {
       clearInterval(t);
     };
   }, [pw.weather, state.sessions]);
+
+  /* Pull-to-refresh: WM-Stand und Streckenwetter sofort frisch holen */
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const now = Date.now();
+      const jobs: Array<Promise<unknown>> = [
+        loadStandings(seasonFor(state.sessions, now), true)
+          .then(setStandings)
+          .catch(() => undefined),
+      ];
+      if (!pw.weather) {
+        const target = meteoTarget(state.sessions, now);
+        if (target) {
+          jobs.push(
+            fetchTrackWeather(target.lat as number, target.lon as number).then((w) => {
+              if (w) setMeteo(w);
+            }),
+          );
+        }
+      }
+      await Promise.all(jobs);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [state.sessions, pw.weather]);
 
   /* Team-Funk-Archiv wie im Web: Clips überleben Session-Kürzungen */
   const sessionKey = `${pw.session.meeting}|${pw.session.type}|${pw.session.startDate}`;
@@ -297,7 +338,19 @@ export function LiveScreen({ state }: { state: AppState }) {
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => void onRefresh()}
+          tintColor={colors.accent}
+          colors={[colors.accent]}
+        />
+      }
+    >
       {/* Kopfzeile wie Web: Modus-Pill · Session · Uhr · Runde · Q-Phase */}
       <View style={styles.header}>
         <View style={styles.headerRow}>
