@@ -114,7 +114,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reminderOverrides: {},
   useFallbackServer: true,
   flagSounds: true,
-  reminderSound: 'default',
+  reminderSound: 'engine',
 };
 
 /** Rohdaten des Kalender-APIs (jolpica / Ergast-Format) */

@@ -77,19 +77,24 @@ export async function loadStandings(season: number, force = false): Promise<{ wm
     /* Cache egal */
   }
   const grab = async (path: string, listKey: string, rowKey: string) => {
-    const urls = [
-      `https://api.jolpi.ca/ergast/f1/${season}/${path}.json`,
-      `https://radarf1.dronepix.at/kalender.php?standings=${path}&season=${season}`,
-    ];
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
-        if (!res.ok) continue;
-        const json = await res.json();
-        const list = parseStandings(json, listKey, rowKey);
-        if (list.length) return list;
-      } catch {
-        /* nächste Quelle */
+    // Jahreswechsel automatisch: erst die laufende Saison, dann "current"
+    // (außerhalb der Saison), dann die letzte abgeschlossene.
+    const seasons = Array.from(new Set([String(season), 'current', String(season - 1)]));
+    for (const s of seasons) {
+      const urls = [
+        `https://api.jolpi.ca/ergast/f1/${s}/${path}.json`,
+        `https://radarf1.dronepix.at/kalender.php?standings=${path}&season=${s}`,
+      ];
+      for (const url of urls) {
+        try {
+          const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
+          if (!res.ok) continue;
+          const json = await res.json();
+          const list = parseStandings(json, listKey, rowKey);
+          if (list.length) return list;
+        } catch {
+          /* nächste Quelle */
+        }
       }
     }
     return [] as PStanding[];

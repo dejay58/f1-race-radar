@@ -421,7 +421,7 @@ check('Engine: Flaggen-Ton einmalig gemeldet', eng2.consumeFlagSound() === 'yell
 
 /* ---------------- Erinnerungstöne ---------------- */
 const rs = require('/tmp/tsout/reminderSounds.js');
-test('Tonliste: 6 Optionen inkl. Systemton und Motor', () => assert.strictEqual(rs.REMINDER_SOUNDS.length, 6));
+test('Tonliste: 7 Optionen inkl. Systemton, Motor und Vorbeifahrt', () => assert.strictEqual(rs.REMINDER_SOUNDS.length, 7));
 test('soundValueFor: Datei bzw. default', () => {
   assert.strictEqual(rs.soundValueFor('ping'), 'reminder-ping.wav');
   assert.strictEqual(rs.soundValueFor('horn'), 'reminder-horn.wav');
@@ -451,4 +451,12 @@ test('Open-Meteo: unvollständige Antwort -> null', () => {
 test('Motorengeräusch als eigener Ton', () => {
   assert.strictEqual(rs.soundValueFor('engine'), 'reminder-engine.wav');
   assert.ok(rs.REMINDER_SOUNDS.some((s) => s.id === 'engine' && s.label === 'Motorengeräusch'));
+});
+
+test('Vorbeifahrt-Sound registriert', () => {
+  assert.strictEqual(rs.soundValueFor('flyby'), 'reminder-flyby.wav');
+});
+test('Motorengeräusch ist der Standard-Ton', () => {
+  const types = require('/tmp/tsout/types.js');
+  assert.strictEqual(types.DEFAULT_SETTINGS.reminderSound, 'engine');
 });
