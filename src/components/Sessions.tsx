@@ -47,7 +47,7 @@ export function SessionRow({
           {!!session.broadcaster && (
             <Text style={styles.meta}>· 📺 {session.broadcaster}{session.broadcasterConfirmed ? ' ✓' : ''}</Text>
           )}
-          {session.kind !== 'practice' && session.leadMinutes != null && (
+          {session.reminderEnabled && session.leadMinutes != null && session.leadMinutes > 0 && (
             <Text style={styles.meta}>· {session.leadMinutes} min vorher</Text>
           )}
         </View>

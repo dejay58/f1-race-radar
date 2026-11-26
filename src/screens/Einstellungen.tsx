@@ -105,7 +105,7 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
         />
         <Toggle
           label="Auch an Trainings erinnern"
-          hint="Standard: Trainings erscheinen nur in der Übersicht"
+          hint="Standard: aus – Trainings erscheinen nur in der Übersicht. Vorlaufzeit unten."
           value={s.notifyPractice}
           onChange={(v) => void state.updateSettings({ notifyPractice: v })}
         />
@@ -125,6 +125,18 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
           value={s.leadSprint}
           onChange={(v) => void state.updateSettings({ leadSprint: v })}
         />
+        <Stepper
+          label="🛠️ Training"
+          value={s.leadPractice ?? 10}
+          onChange={(v) => void state.updateSettings({ leadPractice: v })}
+        />
+        {!s.notifyPractice && (
+          <Text style={styles.hint}>
+            Die Trainings-Vorlaufzeit greift, sobald „Auch an Trainings erinnern" oben eingeschaltet
+            ist – oder wenn du bei einem einzelnen Training die Glocke antippst. 0 min = keine
+            Erinnerung.
+          </Text>
+        )}
         <View style={{ height: spacing.md }} />
         <Text style={styles.hint}>
           Ton der Erinnerung – antippen zum Auswählen. Bereits geplante Erinnerungen werden

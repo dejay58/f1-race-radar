@@ -75,11 +75,13 @@ export interface TvListing {
 }
 
 export interface Settings {
-  /** Vorlauf in Minuten – wie in der Web-Version: Rennen 30, Quali 10, Sprint 15 */
+  /** Vorlauf in Minuten – wie in der Web-Version: Rennen 30, Quali 10, Sprint 15, Training 10 */
   leadRace: number;
   leadQualifying: number;
   leadSprint: number;
-  /** Trainings nur anzeigen, nicht erinnern */
+  /** Vorlauf für Trainings; gilt nur bei notifyPractice oder einzeln aktivierter Session */
+  leadPractice: number;
+  /** Auch an Trainings erinnern (Standard: nur Anzeige) */
   notifyPractice: boolean;
   notifyTvPreshow: boolean;
   leadTvPreshow: number;
@@ -103,6 +105,7 @@ export const DEFAULT_SETTINGS: Settings = {
   leadRace: 30,
   leadQualifying: 10,
   leadSprint: 15,
+  leadPractice: 10,
   notifyPractice: false,
   notifyTvPreshow: false,
   leadTvPreshow: 1,

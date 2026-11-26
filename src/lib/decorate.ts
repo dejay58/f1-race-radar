@@ -11,7 +11,8 @@ import type { Settings, Session } from './types';
 export function decorateSession(session: Session, settings: Settings): Session {
   const override = settings.reminderOverrides?.[session.uid];
   const base = override ?? true;
-  const practiceRule = session.kind !== 'practice' || settings.notifyPractice;
+  // Trainings folgen dem globalen Schalter, lassen sich aber einzeln per Glocke aktivieren
+  const practiceRule = session.kind !== 'practice' || settings.notifyPractice || override === true;
   return {
     ...session,
     leadMinutes: leadMinutesFor(session.kind, settings),

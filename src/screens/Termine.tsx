@@ -76,9 +76,11 @@ export function TermineScreen({
 
   const toggleReminder = (session: Session) => {
     const overrides = { ...(state.settings.reminderOverrides ?? {}) };
-    const next = !(overrides[session.uid] ?? true);
-    if (next === true) delete overrides[session.uid];
-    else overrides[session.uid] = false;
+    // Effektiven Zustand umkehren. Bei Trainings, die global aus sind, muss ein
+    // explizites true gespeichert werden, damit die Glocke sie einzeln einschaltet.
+    const next = !session.reminderEnabled;
+    if (next && session.kind !== 'practice') delete overrides[session.uid];
+    else overrides[session.uid] = next;
     void state.updateSettings({ reminderOverrides: overrides });
   };
 

@@ -460,3 +460,151 @@ test('Motorengeräusch ist der Standard-Ton', () => {
   const types = require('/tmp/tsout/types.js');
   assert.strictEqual(types.DEFAULT_SETTINGS.reminderSound, 'engine');
 });
+
+console.log('\n=== 12. Vorlaufzeiten (inkl. Trainings) ===');
+
+// Die Erinnerungslogik importiert expo-notifications, react-native und AsyncStorage.
+// Unter Node werden diese drei Module durch Stubs aus test/stubs ersetzt, damit
+// leadMinutesFor / shouldRemind / decorateSession echt getestet werden können.
+const Module = require('module');
+const nodePath = require('path');
+const nodeFs = require('fs');
+const STUB_DIR = nodePath.join(__dirname, 'stubs');
+const origResolve = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  const stub = nodePath.join(STUB_DIR, String(request).replace(/\//g, '__') + '.js');
+  if (nodeFs.existsSync(stub)) return stub;
+  return origResolve.call(this, request, ...rest);
+};
+
+const notif = require('/tmp/tsout/notifications.js');
+const dec = require('/tmp/tsout/decorate.js');
+const st2 = require('/tmp/tsout/storage.js');
+const ty2 = require('/tmp/tsout/types.js');
+const S = ty2.DEFAULT_SETTINGS;
+
+const mkSession = (over) => Object.assign({
+  uid: 'f1-2026-22-practice1',
+  season: 2026,
+  round: 22,
+  sessionType: 'practice1',
+  kind: 'practice',
+  label: '1. Training',
+  name: '1. Training',
+  raceNameDe: 'Großer Preis von Katar',
+  startUtc: Date.UTC(2026, 10, 27, 13, 30),
+  broadcaster: 'ServusTV',
+  broadcasterConfirmed: false,
+  reminderEnabled: true,
+  leadMinutes: null,
+  lat: 25.49,
+  lon: 51.4542,
+}, over || {});
+
+test('Standard: Training-Vorlauf 10 min, Rennen 30, Quali 10, Sprint 15', () => {
+  assert.strictEqual(S.leadPractice, 10);
+  assert.strictEqual(S.leadRace, 30);
+  assert.strictEqual(S.leadQualifying, 10);
+  assert.strictEqual(S.leadSprint, 15);
+  assert.strictEqual(S.notifyPractice, false);
+});
+
+test('leadMinutesFor liefert je Sessionart die eigene Vorlaufzeit', () => {
+  const s = Object.assign({}, S, { leadPractice: 25, leadRace: 45, leadQualifying: 12, leadSprint: 20 });
+  assert.strictEqual(notif.leadMinutesFor('practice', s), 25);
+  assert.strictEqual(notif.leadMinutesFor('race', s), 45);
+  assert.strictEqual(notif.leadMinutesFor('qualifying', s), 12);
+  assert.strictEqual(notif.leadMinutesFor('sprint_qualifying', s), 12);
+  assert.strictEqual(notif.leadMinutesFor('sprint', s), 20);
+});
+
+test('Alte gespeicherte Einstellungen ohne leadPractice fallen auf 10 min zurück', () => {
+  const alt = Object.assign({}, S);
+  delete alt.leadPractice;
+  assert.strictEqual(notif.leadMinutesFor('practice', alt), 10);
+});
+
+test('Training bleibt ohne Schalter stumm, übernimmt aber die Vorlaufzeit', () => {
+  const d = dec.decorateSession(mkSession(), S);
+  assert.strictEqual(d.reminderEnabled, false);
+  assert.strictEqual(d.leadMinutes, 10);
+  assert.strictEqual(notif.shouldRemind(d, S), false);
+});
+
+test('Training mit Schalter an: Erinnerung 10 min vorher', () => {
+  const s = Object.assign({}, S, { notifyPractice: true });
+  const d = dec.decorateSession(mkSession(), s);
+  assert.strictEqual(d.reminderEnabled, true);
+  assert.strictEqual(d.leadMinutes, 10);
+  assert.strictEqual(notif.shouldRemind(d, s), true);
+});
+
+test('Training: eigene Vorlaufzeit 30 min wird übernommen', () => {
+  const s = Object.assign({}, S, { notifyPractice: true, leadPractice: 30 });
+  const d = dec.decorateSession(mkSession(), s);
+  assert.strictEqual(d.leadMinutes, 30);
+  assert.strictEqual(notif.shouldRemind(d, s), true);
+});
+
+test('Glocke schaltet ein einzelnes Training trotz globalem Aus ein', () => {
+  const s = Object.assign({}, S, { reminderOverrides: { 'f1-2026-22-practice1': true } });
+  const d = dec.decorateSession(mkSession(), s);
+  assert.strictEqual(d.reminderEnabled, true);
+  assert.strictEqual(d.leadMinutes, 10);
+  assert.strictEqual(notif.shouldRemind(d, s), true);
+});
+
+test('Glocke auf Aus sperrt auch ein Training bei globalem An', () => {
+  const s = Object.assign({}, S, { notifyPractice: true, reminderOverrides: { 'f1-2026-22-practice1': false } });
+  const d = dec.decorateSession(mkSession(), s);
+  assert.strictEqual(d.reminderEnabled, false);
+  assert.strictEqual(notif.shouldRemind(d, s), false);
+});
+
+test('Vorlauf 0 min bedeutet keine Erinnerung (Training und Rennen)', () => {
+  const sP = Object.assign({}, S, { notifyPractice: true, leadPractice: 0 });
+  assert.strictEqual(notif.shouldRemind(dec.decorateSession(mkSession(), sP), sP), false);
+  const sR = Object.assign({}, S, { leadRace: 0 });
+  const rennen = mkSession({ uid: 'f1-2026-22-race', kind: 'race', sessionType: 'race', label: 'Rennen' });
+  assert.strictEqual(notif.shouldRemind(dec.decorateSession(rennen, sR), sR), false);
+});
+
+test('Rennen mit 30 min Vorlauf wird weiterhin erinnert', () => {
+  const rennen = mkSession({ uid: 'f1-2026-22-race', kind: 'race', sessionType: 'race', label: 'Rennen' });
+  const d = dec.decorateSession(rennen, S);
+  assert.strictEqual(d.leadMinutes, 30);
+  assert.strictEqual(notif.shouldRemind(d, S), true);
+});
+
+test('Erinnerungen global aus: auch Trainings stumm', () => {
+  const s = Object.assign({}, S, { remindersEnabled: false, notifyPractice: true });
+  assert.strictEqual(notif.shouldRemind(dec.decorateSession(mkSession(), s), s), false);
+});
+
+test('Mitteilungstext fürs Training nennt Startzeit und Vorlauf', () => {
+  const s = Object.assign({}, S, { notifyPractice: true, leadPractice: 10 });
+  const msg = notif.buildMessage(mkSession(), s);
+  assert.ok(/Formel 1/.test(msg.title), 'Titel: ' + msg.title);
+  assert.ok(/Katar/.test(msg.body), 'Body: ' + msg.body);
+  assert.ok(/27\.11\.2026 14:30/.test(msg.body), 'Wiener Zeit im Body: ' + msg.body);
+  assert.ok(/Noch 10 min/.test(msg.body), 'Vorlauf im Body: ' + msg.body);
+  assert.ok(/ServusTV/.test(msg.body), 'Sender im Body: ' + msg.body);
+});
+
+test('Senderfilter gilt auch für Trainings', () => {
+  const s = Object.assign({}, S, { notifyPractice: true, broadcasterFilter: ['ORF 1'] });
+  const d = dec.decorateSession(mkSession(), s);
+  assert.strictEqual(notif.shouldRemind(d, s), false);
+  const orf = dec.decorateSession(mkSession({ broadcaster: 'ORF 1' }), s);
+  assert.strictEqual(notif.shouldRemind(orf, s), true);
+});
+
+asyncTest('Gerätespeicher ergänzt leadPractice beim Laden alter Einstellungen', async () => {
+  const alt = Object.assign({}, S);
+  delete alt.leadPractice;
+  await st2.storage.saveSettings(alt);
+  const geladen = await st2.storage.loadSettings();
+  assert.strictEqual(geladen.leadPractice, 10);
+  assert.strictEqual(geladen.leadRace, 30);
+  assert.strictEqual(geladen.reminderSound, 'engine');
+});

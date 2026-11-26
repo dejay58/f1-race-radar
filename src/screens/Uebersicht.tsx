@@ -7,6 +7,7 @@ import { Countdown } from '../components/Countdown';
 import { SessionRow, WeekendCard } from '../components/Sessions';
 import { Button, Card, Chip, KeyValue, SectionTitle } from '../components/ui';
 import { KIND_ICON } from '../lib/broadcasters';
+import { leadMinutesFor } from '../lib/notifications';
 import { countdown, fmtDayShort, fmtTime } from '../lib/time';
 import type { AppState } from '../state/useAppState';
 import { colors, fonts, spacing } from '../theme';
@@ -128,7 +129,7 @@ export function UebersichtScreen({
       {!!state.next && (
         <Card style={styles.hintCard}>
           <Text style={styles.hintTitle}>
-            {KIND_ICON[state.next.kind]} Erinnerung {countdown(state.next.startUtc - (state.next.kind === 'race' ? state.settings.leadRace : state.next.kind === 'sprint' ? state.settings.leadSprint : state.settings.leadQualifying) * 60_000, now).text}
+            {KIND_ICON[state.next.kind]} Erinnerung {countdown(state.next.startUtc - leadMinutesFor(state.next.kind, state.settings) * 60_000, now).text}
           </Text>
           <Text style={styles.hintText}>
             {fmtDayShort(state.next.startUtc)} {fmtTime(state.next.startUtc)} Uhr ·{' '}

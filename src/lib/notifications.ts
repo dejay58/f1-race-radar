@@ -10,7 +10,9 @@
  *   Qualifying          10 Minuten vorher
  *   Sprint-Qualifying   10 Minuten vorher
  *   Sprintrennen        15 Minuten vorher
- *   Trainings            nur Anzeige (abschaltbar)
+ *   Trainings            10 Minuten vorher (einstellbar; Standard: nur Anzeige)
+ *
+ * Vorlauf 0 bedeutet bei allen Sessionarten „keine Erinnerung".
  */
 
 import * as Notifications from 'expo-notifications';
@@ -85,6 +87,9 @@ export function leadMinutesFor(kind: SessionKind, settings: Settings): number {
       return settings.leadQualifying;
     case 'sprint':
       return settings.leadSprint;
+    case 'practice':
+      // ?? 10 schützt Einstellungen, die vor diesem Feld gespeichert wurden
+      return settings.leadPractice ?? 10;
     default:
       return settings.leadQualifying;
   }
@@ -97,7 +102,10 @@ export function shouldRemind(session: Session, settings: Settings): boolean {
   const override = settings.reminderOverrides?.[session.uid];
   if (override === false) return false;
   if (!session.reminderEnabled) return false;
-  if (session.kind === 'practice' && !settings.notifyPractice) return false;
+  // Trainings: global abschaltbar, aber einzeln per Glocke (override === true) aktivierbar
+  if (session.kind === 'practice' && !settings.notifyPractice && override !== true) return false;
+  // Vorlauf 0 = „keine Erinnerung" (so steht es auch im Einstellungs-Stepper)
+  if (leadMinutesFor(session.kind, settings) <= 0) return false;
   if (
     settings.broadcasterFilter.length > 0 &&
     session.broadcaster &&
