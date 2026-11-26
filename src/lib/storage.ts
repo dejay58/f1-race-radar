@@ -27,6 +27,8 @@ export interface ScheduledEntry {
   notifyAtUtc: number;
   ids: string[];
   scheduledAtUtc: number;
+  /** Sound zum Zeitpunkt der Planung – ändert er sich, wird neu geplant */
+  sound?: string;
 }
 
 async function readJson<T>(key: string): Promise<T | null> {

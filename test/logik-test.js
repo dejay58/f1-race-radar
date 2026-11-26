@@ -418,3 +418,13 @@ check('Engine: Funk-URL absolut', st.radio[0].url === 'https://livetiming.formul
 check('Engine: GPS aus PositionZ entpackt', st.cars.length === 2 && st.feed.hasPosition === true);
 check('Engine: Wetter übernommen', !!st.weather && st.weather.track === 31.2 && st.weather.windDir === 90);
 check('Engine: Flaggen-Ton einmalig gemeldet', eng2.consumeFlagSound() === 'yellow' && eng2.consumeFlagSound() === null);
+
+/* ---------------- Erinnerungstöne ---------------- */
+const rs = require('/tmp/tsout/reminderSounds.js');
+test('Tonliste: 5 Optionen inkl. Systemton', () => assert.strictEqual(rs.REMINDER_SOUNDS.length, 5));
+test('soundValueFor: Datei bzw. default', () => {
+  assert.strictEqual(rs.soundValueFor('ping'), 'reminder-ping.wav');
+  assert.strictEqual(rs.soundValueFor('horn'), 'reminder-horn.wav');
+  assert.strictEqual(rs.soundValueFor(null), 'default');
+  assert.strictEqual(rs.soundValueFor('unbekannt'), 'default');
+});

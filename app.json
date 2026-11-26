@@ -43,7 +43,13 @@
         "expo-notifications",
         {
           "color": "#e10600",
-          "enableRemoteNotifications": false
+          "enableRemoteNotifications": false,
+          "sounds": [
+            "./assets/sounds/reminder-ping.wav",
+            "./assets/sounds/reminder-beep.wav",
+            "./assets/sounds/reminder-chime.wav",
+            "./assets/sounds/reminder-horn.wav"
+          ]
         }
       ],
       "expo-audio"

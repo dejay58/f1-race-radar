@@ -18,6 +18,7 @@ import { Platform } from 'react-native';
 
 import { KIND_ICON, SESSION_LABEL } from './broadcasters';
 import type { CalendarPayload } from './calendar';
+import { soundValueFor } from './reminderSounds';
 import { storage, type ScheduledEntry } from './storage';
 import { fmtFull } from './time';
 import type { Session, SessionKind, Settings } from './types';
@@ -191,7 +192,8 @@ export async function syncReminders(
         existing &&
         existing.notifyAtUtc === notifyAt &&
         existing.startUtc === session.startUtc &&
-        existing.ids.length > 0
+        existing.ids.length > 0 &&
+        (existing.sound ?? 'default') === soundValueFor(settings.reminderSound)
       ) {
         next.push(existing);
         result.kept += 1;
@@ -216,7 +218,7 @@ export async function syncReminders(
               startUtc: session.startUtc,
               goLive: true,
             },
-            sound: 'default',
+            sound: soundValueFor(settings.reminderSound),
             categoryIdentifier: CATEGORY_ID,
           },
           trigger: {
@@ -238,6 +240,7 @@ export async function syncReminders(
           notifyAtUtc: notifyAt,
           ids,
           scheduledAtUtc: nowUtcMs,
+          sound: soundValueFor(settings.reminderSound),
         });
       }
     }
@@ -277,7 +280,7 @@ export async function cancelEverything(): Promise<void> {
 }
 
 /** Testmitteilung sofort – für die Einstellung „Ausprobieren" */
-export async function sendTestNow(): Promise<boolean> {
+export async function sendTestNow(soundId?: string): Promise<boolean> {
   const granted = await ensurePermissions();
   if (!granted) return false;
   try {
@@ -285,7 +288,7 @@ export async function sendTestNow(): Promise<boolean> {
       content: {
         title: '🏁 Formel 1 – Testmitteilung',
         body: 'So sieht eine Erinnerung aus.\nStart: in Kürze\n📺 ORF 1',
-        sound: 'default',
+        sound: soundValueFor(soundId),
         categoryIdentifier: CATEGORY_ID,
       },
       trigger: {

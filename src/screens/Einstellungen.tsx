@@ -1,14 +1,24 @@
 /** Einstellungen: Vorlaufzeiten, Mitteilungen, Live-Verhalten, Status. */
 
 import * as Application from 'expo-application';
+import { Asset } from 'expo-asset';
+import { createAudioPlayer } from 'expo-audio';
 import * as Notifications from 'expo-notifications';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button, Card, Chip, KeyValue, SectionTitle, Toggle } from '../components/ui';
 import { cancelEverything, sendTestNow } from '../lib/notifications';
+import { REMINDER_SOUNDS } from '../lib/reminderSounds';
 import type { AppState } from '../state/useAppState';
 import { colors, fonts, spacing } from '../theme';
+
+const SOUND_PREVIEWS: Record<string, any> = {
+  ping: require('../../assets/sounds/reminder-ping.wav'),
+  beep: require('../../assets/sounds/reminder-beep.wav'),
+  chime: require('../../assets/sounds/reminder-chime.wav'),
+  horn: require('../../assets/sounds/reminder-horn.wav'),
+};
 
 function Stepper({
   label,
@@ -113,6 +123,42 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
           value={s.leadSprint}
           onChange={(v) => void state.updateSettings({ leadSprint: v })}
         />
+        <View style={{ height: spacing.md }} />
+        <Text style={styles.hint}>
+          Ton der Erinnerung – antippen zum Auswählen. Bereits geplante Erinnerungen werden
+          automatisch mit dem neuen Ton neu eingeplant.
+        </Text>
+        <View style={styles.chipRow}>
+          {REMINDER_SOUNDS.map((snd) => (
+            <Chip
+              key={snd.id}
+              label={snd.label}
+              color={s.reminderSound === snd.id ? colors.accent : colors.textDim}
+              filled={s.reminderSound === snd.id}
+              onPress={() => void state.updateSettings({ reminderSound: snd.id })}
+            />
+          ))}
+        </View>
+        <View style={{ height: spacing.sm }} />
+        <Button
+          label="Ausgewählten Ton vorhören"
+          variant="ghost"
+          onPress={async () => {
+            const mod = SOUND_PREVIEWS[s.reminderSound];
+            if (!mod) {
+              Alert.alert('Systemton', 'Der Systemton klingt bei der nächsten Erinnerung bzw. Testmitteilung.');
+              return;
+            }
+            try {
+              const asset = Asset.fromModule(mod);
+              await asset.downloadAsync();
+              const player = createAudioPlayer(asset.localUri ?? asset.uri);
+              player.play();
+            } catch {
+              /* Vorschau ist optional */
+            }
+          }}
+        />
       </Card>
 
       <SectionTitle>Sender</SectionTitle>
@@ -200,7 +246,7 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
           disabled={testing}
           onPress={async () => {
             setTesting(true);
-            const ok = await sendTestNow();
+            const ok = await sendTestNow(s.reminderSound);
             setTesting(false);
             if (ok) {
               Alert.alert('Testmitteilung', 'Sie erscheint in wenigen Sekunden.');
