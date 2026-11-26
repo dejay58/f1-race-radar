@@ -18,6 +18,7 @@ const SOUND_PREVIEWS: Record<string, any> = {
   beep: require('../../assets/sounds/reminder-beep.wav'),
   chime: require('../../assets/sounds/reminder-chime.wav'),
   horn: require('../../assets/sounds/reminder-horn.wav'),
+  engine: require('../../assets/sounds/reminder-engine.wav'),
 };
 
 function Stepper({

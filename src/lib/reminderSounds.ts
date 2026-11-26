@@ -17,6 +17,7 @@ export const REMINDER_SOUNDS: ReminderSound[] = [
   { id: 'beep', label: 'Boxentafel', file: 'reminder-beep.wav' },
   { id: 'chime', label: 'Glockenspiel', file: 'reminder-chime.wav' },
   { id: 'horn', label: 'Start-Horn', file: 'reminder-horn.wav' },
+  { id: 'engine', label: 'Motorengeräusch', file: 'reminder-engine.wav' },
 ];
 
 /** Liefert den Sound-Wert für expo-notifications ('default' oder Dateiname). */

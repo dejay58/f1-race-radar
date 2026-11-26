@@ -48,7 +48,8 @@
             "./assets/sounds/reminder-ping.wav",
             "./assets/sounds/reminder-beep.wav",
             "./assets/sounds/reminder-chime.wav",
-            "./assets/sounds/reminder-horn.wav"
+            "./assets/sounds/reminder-horn.wav",
+            "./assets/sounds/reminder-engine.wav"
           ]
         }
       ],
