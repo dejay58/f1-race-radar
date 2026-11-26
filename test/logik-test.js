@@ -456,9 +456,11 @@ test('Motorengeräusch als eigener Ton', () => {
 test('Vorbeifahrt-Sound registriert', () => {
   assert.strictEqual(rs.soundValueFor('flyby'), 'reminder-flyby.wav');
 });
-test('Motorengeräusch ist der Standard-Ton', () => {
+test('Vorbeifahrt (Doppler) ist der Standard-Ton, Motorengeräusch bleibt wählbar', () => {
   const types = require('/tmp/tsout/types.js');
-  assert.strictEqual(types.DEFAULT_SETTINGS.reminderSound, 'engine');
+  assert.strictEqual(types.DEFAULT_SETTINGS.reminderSound, 'flyby');
+  assert.ok(rs.REMINDER_SOUNDS.some((s) => s.id === 'flyby' && s.label === 'Vorbeifahrt (Doppler)'));
+  assert.ok(rs.REMINDER_SOUNDS.some((s) => s.id === 'engine'));
 });
 
 console.log('\n=== 12. Vorlaufzeiten (inkl. Trainings) ===');
@@ -606,5 +608,5 @@ asyncTest('Gerätespeicher ergänzt leadPractice beim Laden alter Einstellungen'
   const geladen = await st2.storage.loadSettings();
   assert.strictEqual(geladen.leadPractice, 10);
   assert.strictEqual(geladen.leadRace, 30);
-  assert.strictEqual(geladen.reminderSound, 'engine');
+  assert.strictEqual(geladen.reminderSound, 'flyby');
 });

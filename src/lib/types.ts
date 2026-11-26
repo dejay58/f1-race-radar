@@ -97,7 +97,7 @@ export interface Settings {
   useFallbackServer: boolean;
   /** Signalton beim Wechsel auf Gelb / Safety Car / VSC / Rot */
   flagSounds: boolean;
-  /** Ton der Erinnerungen: 'default' | 'ping' | 'beep' | 'chime' | 'horn' */
+  /** Ton der Erinnerungen: 'default' | 'ping' | 'beep' | 'chime' | 'horn' | 'engine' | 'flyby' (Standard) */
   reminderSound: string;
 }
 
@@ -117,7 +117,7 @@ export const DEFAULT_SETTINGS: Settings = {
   reminderOverrides: {},
   useFallbackServer: true,
   flagSounds: true,
-  reminderSound: 'engine',
+  reminderSound: 'flyby',
 };
 
 /** Rohdaten des Kalender-APIs (jolpica / Ergast-Format) */

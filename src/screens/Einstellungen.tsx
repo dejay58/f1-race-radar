@@ -139,8 +139,8 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
         )}
         <View style={{ height: spacing.md }} />
         <Text style={styles.hint}>
-          Ton der Erinnerung – antippen zum Auswählen. Bereits geplante Erinnerungen werden
-          automatisch mit dem neuen Ton neu eingeplant.
+          Ton der Erinnerung – antippen zum Auswählen. Standard ist „Vorbeifahrt (Doppler)".
+          Bereits geplante Erinnerungen werden automatisch mit dem neuen Ton neu eingeplant.
         </Text>
         <View style={styles.chipRow}>
           {REMINDER_SOUNDS.map((snd) => (
