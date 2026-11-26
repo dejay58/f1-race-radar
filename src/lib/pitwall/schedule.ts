@@ -68,7 +68,8 @@ export async function loadStandings(season: number, force = false): Promise<{ wm
     const raw = await AsyncStorage.getItem(CACHE_KEY);
     if (raw && !force) {
       const cached = JSON.parse(raw);
-      if (cached?.season === season && Date.now() - (cached.t ?? 0) < 6 * 3600 * 1000) {
+      const filled = (cached?.wm?.length ?? 0) > 0 || (cached?.wmTeams?.length ?? 0) > 0;
+      if (filled && cached?.season === season && Date.now() - (cached.t ?? 0) < 6 * 3600 * 1000) {
         return { wm: cached.wm ?? [], wmTeams: cached.wmTeams ?? [], fetched: cached.fetched ?? '' };
       }
     }
@@ -95,13 +96,16 @@ export async function loadStandings(season: number, force = false): Promise<{ wm
   };
   const [wm, wmTeams] = await Promise.all([
     grab('driverStandings', 'StandingsLists', 'DriverStandings'),
-    grab('constructorStandings', 'ConstructorStandingsLists', 'ConstructorStandings'),
+    grab('constructorStandings', 'StandingsLists', 'ConstructorStandings'),
   ]);
   const fetched = new Date().toISOString();
-  try {
-    await AsyncStorage.setItem(CACHE_KEY, JSON.stringify({ season, t: Date.now(), wm, wmTeams, fetched }));
-  } catch {
-    /* ignorieren */
+  // Leere Ergebnisse NICHT cachen – sonst friert ein Fehlversuch 6 h ein.
+  if (wm.length || wmTeams.length) {
+    try {
+      await AsyncStorage.setItem(CACHE_KEY, JSON.stringify({ season, t: Date.now(), wm, wmTeams, fetched }));
+    } catch {
+      /* ignorieren */
+    }
   }
   return { wm, wmTeams, fetched };
 }
