@@ -257,6 +257,13 @@ async function requestWithTimeout(
   }
 }
 
+/**
+ * Wie alt ein Backup-Stand höchstens sein darf, um noch als „live" zu gelten.
+ * Während einer Session liefert der F1-Feed sekündlich Daten – ein Stand, der
+ * Stunden alt ist, gehört zu einem früheren Rennwochenende.
+ */
+export const BACKUP_MAX_AGE_MS = 2 * 3600 * 1000;
+
 export class LiveTimingClient {
   topics: Record<string, any> = {};
   status: LiveStatus = 'aus';
@@ -281,6 +288,12 @@ export class LiveTimingClient {
   private cookie = '';
   /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
   fallbackUrl: string | null = null;
+  /**
+   * Name der Session, die laut Kalender gerade laufen sollte (z. B. „Qatar
+   * Grand Prix"). Wird von useAppState gesetzt und dient dazu, einen veralteten
+   * Backup-Stand (z. B. Las Vegas während Katar) nicht als „live" anzuzeigen.
+   */
+  expectedSessionName: string | null = null;
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -604,6 +617,36 @@ export class LiveTimingClient {
     if (!isPlainObject(snap)) return;
     // Pitwall-Format erkennen (Backup vom Webspace): drivers/session/mode
     if ('drivers' in snap && 'session' in snap && 'mode' in snap) {
+      // Frischeprüfung: Der Spiegel behält den Stand der letzten Session, wenn
+      // gerade nichts läuft. Alte oder fremde Daten dürfen nicht als „live"
+      // erscheinen – sonst sieht man während Katar den Las-Vegas-Stand.
+      const meeting = String(snap?.session?.meeting ?? '');
+      const lastDataMs = Date.parse(String(snap?.feed?.lastData ?? ''));
+      const dataAgeSec = Number(snap?.stats?.dataAgeSec);
+      const ageMs = Number.isFinite(dataAgeSec)
+        ? dataAgeSec * 1000
+        : Number.isFinite(lastDataMs)
+          ? Date.now() - lastDataMs
+          : null;
+      const wrongSession =
+        !!this.expectedSessionName && !!meeting && meeting !== this.expectedSessionName;
+      const tooOld = ageMs != null && ageMs > BACKUP_MAX_AGE_MS;
+      if (wrongSession || tooOld) {
+        this.pitwallSnapshot = null;
+        this.serverSnapshot = null;
+        const age = ageMs != null ? `, ${Math.round(ageMs / 60000)} min alt` : '';
+        const expected = wrongSession ? ` – erwartet: ${this.expectedSessionName}` : '';
+        this.setPartial({
+          connected: false,
+          connecting: false,
+          status: 'fehler',
+          blocked: false,
+          detail: `Backup unbrauchbar: ${meeting || 'unbekannte Session'}${age}${expected}`.slice(0, 140),
+          mode: 'fallback',
+          lastMessageAt: Number.isFinite(lastDataMs) ? lastDataMs : null,
+        });
+        return;
+      }
       this.pitwallSnapshot = snap;
       this.serverSnapshot = null;
       this.setPartial({

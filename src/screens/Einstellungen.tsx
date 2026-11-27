@@ -10,6 +10,7 @@ import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'r
 import { Button, Card, Chip, KeyValue, SectionTitle, Toggle } from '../components/ui';
 import { cancelEverything, sendTestNow } from '../lib/notifications';
 import { REMINDER_SOUNDS } from '../lib/reminderSounds';
+import { fmtFull } from '../lib/time';
 import type { AppState } from '../state/useAppState';
 import { colors, fonts, spacing } from '../theme';
 
@@ -248,7 +249,14 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
         <KeyValue k="Eingeplant im Gerät" v={`${state.scheduledCount >= 0 ? state.scheduledCount : '?'}`} />
         <KeyValue
           k="Letzter Abgleich"
-          v={state.reminderInfo ? `${state.reminderInfo.added} neu · ${state.reminderInfo.kept} behalten · ${state.reminderInfo.total} gesamt` : '–'}
+          v={
+            state.reminderInfo
+              ? `${state.reminderInfo.added} neu · ${state.reminderInfo.kept} behalten · ${state.reminderInfo.total} gesamt` +
+                (state.reminderInfo.skipped > 0
+                  ? ` · ${state.reminderInfo.skipped} später (iOS-Limit 64)`
+                  : '')
+              : '–'
+          }
         />
         {!!state.reminderInfo?.errors.length && (
           <KeyValue k="Fehler" v={state.reminderInfo.errors.slice(0, 2).join(' | ')} />
@@ -301,7 +309,10 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
       <Card>
         <KeyValue k="App-Version" v={`${Application.nativeApplicationVersion ?? '1.0.0'} (${Application.nativeBuildVersion ?? '1'})`} />
         <KeyValue k="Kalenderquelle" v={state.payload?.source ?? '–'} />
-        <KeyValue k="Kalender vom" v={state.payload ? new Date(state.payload.fetchedAtUtc).toLocaleString() : '–'} />
+        <KeyValue
+          k="Kalender vom"
+          v={state.payload ? `${fmtFull(state.payload.fetchedAtUtc)} (Wiener Zeit)` : '–'}
+        />
         <KeyValue k="Rennwochenenden" v={String(state.payload?.weekends.length ?? 0)} />
         <KeyValue k="Sessions" v={String(state.sessions.length)} />
         <KeyValue k="TV-Programm" v={state.tvInfo.error ?? `${state.tvInfo.listings} Funde, ${state.tvInfo.confirmed} bestätigt`} />

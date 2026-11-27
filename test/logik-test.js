@@ -15,16 +15,22 @@ const lt = require('/tmp/tsout/liveTiming.js');
 let pass = 0;
 const ok = (name) => { pass += 1; console.log(`  ✔ ${name}`); };
 const fail = [];
+/** Alle laufenden async-Prüfungen – die Auswertung am Ende wartet darauf. */
+const pending = [];
 
 function test(name, fn) {
   try { fn(); ok(name); } catch (e) { fail.push([name, e.message]); console.log(`  ✘ ${name}: ${e.message}`); }
 }
 
-async function asyncTest(name, fn) {
-  try { await fn(); ok(name); } catch (e) { fail.push([name, e.message]); console.log(`  ✘ ${name}: ${e.message}`); }
+function asyncTest(name, fn) {
+  const p = (async () => {
+    try { await fn(); ok(name); } catch (e) { fail.push([name, e.message]); console.log(`  ✘ ${name}: ${e.message}`); }
+  })();
+  pending.push(p);
+  return p;
 }
 
-(async () => {
+const mainRun = (async () => {
 console.log('\n=== 1. Zeitrechnung (Europa/Wien) ===');
 
 test('Las Vegas Rennen 22.11.2026 04:00Z -> 05:00 Wiener Zeit (Winter)', () => {
@@ -351,14 +357,8 @@ await asyncTest('kalender.php liefert denselben Kalender wie die API direkt', as
   assert.strictEqual(vegas.time, '04:00:00Z');
 });
 
-console.log('\n==============================================');
-console.log(`  ${pass} Prüfungen bestanden, ${fail.length} fehlgeschlagen`);
-console.log('==============================================\n');
-if (fail.length > 0) {
-  for (const [name, msg] of fail) console.log(`FEHLER: ${name} -> ${msg}`);
-  process.exit(1);
-}
 })();
+pending.push(mainRun);
 
 /* ---------------- Pitwall: Formate + Engine ---------------- */
 const fmt = require('/tmp/tsout/pitwall/format.js');
@@ -609,4 +609,302 @@ asyncTest('Gerätespeicher ergänzt leadPractice beim Laden alter Einstellungen'
   assert.strictEqual(geladen.leadPractice, 10);
   assert.strictEqual(geladen.leadRace, 30);
   assert.strictEqual(geladen.reminderSound, 'flyby');
+});
+
+/* ---------------- 13. Demo/Backup: Normalisierung (Absturz-Fix) ---------------- */
+console.log('\n=== 13. Demo-Modus: Normalisierung der Snapshot-Fahrer ===');
+const engMod = require('/tmp/tsout/pitwall/engine.js');
+
+test('Absturzursache: ALB (Nr. 23) fehlt im Roh-Demo bestSpeeds', () => {
+  const alb = demoJson.drivers.find((d) => d.num === 23);
+  assert.ok(alb, 'ALB im Demo-Datensatz nicht gefunden');
+  assert.ok(!('bestSpeeds' in alb), 'Rohdaten sollten bestSpeeds fehlen (Genau das warf den TypeError)');
+});
+
+test('ingestSnapshot heilt alle Demo-Fahrer vollständig', () => {
+  const e = new engMod.PitwallEngine();
+  e.ingestSnapshot(demoJson, 'demo');
+  const st = e.state();
+  assert.strictEqual(st.drivers.length, demoJson.drivers.length);
+  for (const d of st.drivers) {
+    assert.ok(d.bestSpeeds && typeof d.bestSpeeds === 'object', `bestSpeeds fehlt bei ${d.tla}`);
+    assert.ok(d.speeds && typeof d.speeds === 'object', `speeds fehlt bei ${d.tla}`);
+    assert.ok(Array.isArray(d.sectors), `sectors fehlt bei ${d.tla}`);
+    assert.ok(Array.isArray(d.stints), `stints fehlt bei ${d.tla}`);
+    for (const sec of d.sectors) {
+      assert.ok(Array.isArray(sec.mini), `mini fehlt bei ${d.tla}`);
+      assert.strictEqual(typeof sec.cls, 'string', `cls fehlt bei ${d.tla}`);
+    }
+  }
+});
+
+test('TempoCard-Ausdruck läuft über alle Demo-Fahrer ohne TypeError', () => {
+  const e = new engMod.PitwallEngine();
+  e.ingestSnapshot(demoJson, 'demo');
+  for (const d of e.state().drivers) {
+    const raw = d.bestSpeeds.ST || d.speeds.ST || d.speeds.STI || d.speeds.TR || d.bestSpeeds.FL || d.speeds.FL || '';
+    assert.strictEqual(typeof raw, 'string');
+  }
+});
+
+test('StrategyCard- und DriverModal-Zugriffe sind ebenfalls sicher', () => {
+  const e = new engMod.PitwallEngine();
+  e.ingestSnapshot(demoJson, 'demo');
+  for (const d of e.state().drivers) {
+    assert.strictEqual(typeof (d.stints ?? []).length, 'number');
+    assert.strictEqual(typeof Object.keys(d.speeds ?? {}).length, 'number');
+    assert.strictEqual(typeof (d.sectors ?? []).some((x) => x.v), 'boolean');
+    assert.strictEqual(typeof (d.stints ?? []).reduce((a, x) => a + (x.age || 0), 0), 'number');
+  }
+});
+
+test('normalizeDriver ergänzt fehlende Felder mit sicheren Leewerten', () => {
+  const n = engMod.normalizeDriver({ num: 23, tla: 'ALB' });
+  assert.deepStrictEqual(n.speeds, {});
+  assert.deepStrictEqual(n.bestSpeeds, {});
+  assert.deepStrictEqual(n.sectors, []);
+  assert.deepStrictEqual(n.stints, []);
+  assert.strictEqual(n.tyre, null);
+  assert.strictEqual(n.name, 'ALB');
+  assert.strictEqual(n.pos, null);
+  assert.strictEqual(engMod.normalizeDriver(null).num, 0);
+});
+
+test('Reifenfeld „new" aus dem Snapshot wird auf „neu" abgebildet', () => {
+  const n = engMod.normalizeDriver({ num: 1, tyre: { compound: 'MEDIUM', age: 31, new: true } });
+  assert.strictEqual(n.tyre.compound, 'MEDIUM');
+  assert.strictEqual(n.tyre.age, 31);
+  assert.strictEqual(n.tyre.neu, true);
+});
+
+test('normalizeWeather macht aus Text Zahlen und lässt Asphalt null', () => {
+  const w = engMod.normalizeWeather({ air: '11.6', track: null, humidity: 37.9, pressure: '945', rainfall: 0, windSpeed: 1.4, windDir: 204 });
+  assert.strictEqual(w.air, 11.6);
+  assert.strictEqual(w.track, null);
+  assert.strictEqual(w.humidity, 38);
+  assert.strictEqual(w.pressure, 945);
+  assert.strictEqual(engMod.normalizeWeather(null), null);
+  assert.strictEqual(engMod.normalizeWeather({}).track, null);
+});
+
+test('Demo-Wetterverlauf wird auf Zahlen normalisiert (Sparkline)', () => {
+  const e = new engMod.PitwallEngine();
+  e.ingestSnapshot(demoJson, 'demo');
+  const h = e.state().weatherHist;
+  assert.ok(h.length > 0, 'weatherHist leer');
+  for (const p of h) {
+    assert.strictEqual(typeof p.t, 'number');
+    assert.strictEqual(typeof p.air, 'number');
+    assert.strictEqual(typeof p.track, 'number');
+    assert.strictEqual(typeof p.wind, 'number');
+  }
+});
+
+/* ---------------- 14. iOS-Limit 64 ---------------- */
+console.log('\n=== 14. iOS-Limit: rollierendes Fenster ===');
+
+test('MAX_SCHEDULED bleibt unter der iOS-Grenze von 64', () => {
+  assert.ok(notif.MAX_SCHEDULED <= 64, 'über dem Limit');
+  assert.ok(notif.MAX_SCHEDULED >= 40, 'zu klein gewählt');
+});
+
+asyncTest('Saisonstart mit Trainings: nur die nächsten 60 Termine landen im Gerät', async () => {
+  const nowMs = Date.UTC(2026, 2, 1);
+  const payload = await cal.loadCalendar(nowMs);
+  const cfg = Object.assign({}, S, { notifyPractice: true });
+  const decorated = dec.decorate(payload, cfg);
+
+  const candidates = [];
+  for (const w of decorated.weekends) {
+    for (const x of w.sessions) {
+      if (!notif.shouldRemind(x, cfg)) continue;
+      const at = x.startUtc - notif.leadMinutesFor(x.kind, cfg) * 60000;
+      if (at <= nowMs) continue;
+      candidates.push({ uid: x.uid, at });
+    }
+  }
+  candidates.sort((a, b) => a.at - b.at);
+  assert.ok(candidates.length > notif.MAX_SCHEDULED, `nur ${candidates.length} Kandidaten`);
+
+  const info = await notif.syncReminders(decorated, cfg, nowMs);
+  assert.strictEqual(info.total, notif.MAX_SCHEDULED, `total=${info.total}`);
+  assert.strictEqual(info.skipped, candidates.length - notif.MAX_SCHEDULED, `skipped=${info.skipped}`);
+  assert.ok(info.total <= 64, 'dürfte das iOS-Limit nie überschreiten');
+
+  const planned = await st2.storage.loadScheduled();
+  const plannedUids = new Set(planned.map((e) => e.uid));
+  assert.strictEqual(plannedUids.size, notif.MAX_SCHEDULED);
+  for (const c of candidates.slice(0, notif.MAX_SCHEDULED)) assert.ok(plannedUids.has(c.uid), 'fehlt: ' + c.uid);
+  for (const c of candidates.slice(notif.MAX_SCHEDULED)) assert.ok(!plannedUids.has(c.uid), 'zu viel: ' + c.uid);
+  // Entscheidend: übersprungen wird nur am Saisonende, nie zwischendurch
+  assert.ok(candidates[notif.MAX_SCHEDULED].at > candidates[notif.MAX_SCHEDULED - 1].at);
+});
+
+/* ---------------- 15. Backup-Frischeprüfung ---------------- */
+console.log('\n=== 15. Backup-Quelle: keine alten Daten als „live" ===');
+
+const snapOf = (over) => Object.assign({
+  mode: 'live',
+  session: { meeting: 'Qatar Grand Prix', type: 'Race', status: 'Started' },
+  drivers: [{ num: 1, tla: 'VER' }],
+  feed: { lastData: new Date().toISOString() },
+  stats: { dataAgeSec: 5 },
+}, over || {});
+
+test('Frischer Backup-Stand der erwarteten Session wird übernommen', () => {
+  const c = new lt.LiveTimingClient();
+  c.expectedSessionName = 'Qatar Grand Prix';
+  c.applyServerSnapshot(snapOf());
+  assert.ok(c.pitwallSnapshot, 'Snapshot hätte übernommen werden müssen');
+  assert.strictEqual(c.status, 'live');
+});
+
+test('Backup einer fremden Session wird abgelehnt (Las Vegas während Katar)', () => {
+  const c = new lt.LiveTimingClient();
+  c.expectedSessionName = 'Qatar Grand Prix';
+  c.applyServerSnapshot(snapOf({ session: { meeting: 'Las Vegas Grand Prix', status: 'Ends' } }));
+  assert.strictEqual(c.pitwallSnapshot, null);
+  assert.strictEqual(c.status, 'fehler');
+  assert.ok(/unbrauchbar/i.test(c.detail), c.detail);
+  assert.ok(/Las Vegas/.test(c.detail), c.detail);
+  assert.ok(/Qatar/.test(c.detail), c.detail);
+});
+
+test('Backup mit 45 h altem Datenstand wird abgelehnt (echter Spiegel heute)', () => {
+  const c = new lt.LiveTimingClient();
+  c.expectedSessionName = 'Qatar Grand Prix';
+  c.applyServerSnapshot(snapOf({ feed: { lastData: '2026-11-25T02:54:57Z' }, stats: { dataAgeSec: 164532 } }));
+  assert.strictEqual(c.pitwallSnapshot, null);
+  assert.ok(/min alt/.test(c.detail), c.detail);
+});
+
+test('Ohne erwartete Session entscheidet das Alter allein', () => {
+  const frisch = new lt.LiveTimingClient();
+  frisch.applyServerSnapshot(snapOf({ stats: { dataAgeSec: 60 } }));
+  assert.ok(frisch.pitwallSnapshot, 'frisch -> übernehmen');
+  const alt = new lt.LiveTimingClient();
+  alt.applyServerSnapshot(snapOf({ stats: { dataAgeSec: 6 * 3600 } }));
+  assert.strictEqual(alt.pitwallSnapshot, null);
+});
+
+/* ---------------- 16. WM-Stand: Kürzel + echter Spiegel ---------------- */
+console.log('\n=== 16. WM-Stand: Kürzel, beide Spalten, Webspace-Spiegel ===');
+const sched = require('/tmp/tsout/pitwall/schedule.js');
+
+test('Fahrerzeilen bekommen das Drei-Buchstaben-Kürzel der Web-Pitwall', () => {
+  const json = { MRData: { StandingsTable: { StandingsLists: [{ DriverStandings: [
+    { position: '1', points: '402', wins: '9', Driver: { code: 'ANT', givenName: 'Andrea', familyName: 'Antonelli' } },
+  ] }] } } };
+  const rows = sched.parseStandings(json, 'StandingsLists', 'DriverStandings');
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].code, 'ANT');
+  assert.strictEqual(rows[0].name, 'A. Antonelli');
+  assert.strictEqual(rows[0].points, '402');
+});
+
+test('Konstrukteure liegen unter demselben Listenschlüssel (ohne Kürzel)', () => {
+  const json = { MRData: { StandingsTable: { StandingsLists: [{ ConstructorStandings: [
+    { position: '1', points: '666', Constructor: { name: 'Mercedes' } },
+  ] }] } } };
+  const rows = sched.parseStandings(json, 'StandingsLists', 'ConstructorStandings');
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].name, 'Mercedes');
+  assert.strictEqual(rows[0].code, undefined);
+  assert.deepStrictEqual(sched.parseStandings(json, 'ConstructorStandingsLists', 'ConstructorStandings'), []);
+});
+
+test('parseStandings überlebt leere und kaputte Antworten', () => {
+  assert.deepStrictEqual(sched.parseStandings(null, 'StandingsLists', 'DriverStandings'), []);
+  assert.deepStrictEqual(sched.parseStandings({}, 'StandingsLists', 'DriverStandings'), []);
+  assert.deepStrictEqual(sched.parseStandings({ MRData: { StandingsTable: { StandingsLists: [] } } }, 'StandingsLists', 'DriverStandings'), []);
+});
+
+test('Beide WM-Quellen zeigen auf echte, erreichbare Endpunkte', () => {
+  const urls = sched.STANDINGS_SOURCES.map((f) => f('2026', 'driverStandings'));
+  assert.ok(urls[0].includes('api.jolpi.ca/ergast/f1/2026/driverStandings.json'), urls[0]);
+  assert.ok(urls[1].includes('radarf1.dronepix.at/kalender.php?standings=driverStandings&season=2026'), urls[1]);
+});
+
+asyncTest('Webspace-Spiegel liefert jetzt wirklich den WM-Stand (beide Spalten)', async () => {
+  // Live-Endpunkt: einzelne Netzwerk-Ausrutscher werden zweimal neu versucht
+  const fetchRetry = async (url, tries = 3) => {
+    let lastErr = null;
+    for (let i = 0; i < tries; i += 1) {
+      try {
+        const r = await fetch(url);
+        if (r.status >= 500 && i < tries - 1) throw new Error(`HTTP ${r.status}`);
+        return r;
+      } catch (e) {
+        lastErr = e;
+        await new Promise((res) => setTimeout(res, 700));
+      }
+    }
+    throw lastErr;
+  };
+  const dr = await fetchRetry('https://radarf1.dronepix.at/kalender.php?standings=driverStandings&season=2026');
+  assert.strictEqual(dr.status, 200);
+  const rows = sched.parseStandings(await dr.json(), 'StandingsLists', 'DriverStandings');
+  assert.ok(rows.length >= 20, 'Fahrerzeilen: ' + rows.length);
+  assert.strictEqual(rows[0].position, '1');
+  assert.ok(rows[0].code && rows[0].code.length === 3, 'Kürzel fehlt: ' + JSON.stringify(rows[0]));
+
+  const te = await fetchRetry('https://radarf1.dronepix.at/kalender.php?standings=constructorStandings&season=2026');
+  const teams = sched.parseStandings(await te.json(), 'StandingsLists', 'ConstructorStandings');
+  assert.ok(teams.length >= 10, 'Teamzeilen: ' + teams.length);
+
+  const bad = await fetchRetry('https://radarf1.dronepix.at/kalender.php?standings=bogus');
+  assert.strictEqual(bad.status, 400, 'ungültiger Parameter muss 400 geben');
+});
+
+/* ---------------- 17. Wetter-Fallback ---------------- */
+console.log('\n=== 17. Wetter-Fallback: Druck und Zeitgrenze ===');
+
+test('Open-Meteo: Stationsdruck hat Vorrang vor dem Meereshöhe-Druck', () => {
+  const w = meteo.mapOpenMeteo({ current: {
+    temperature_2m: 26.8, relative_humidity_2m: 48, surface_pressure: 1010.4,
+    pressure_msl: 1017.1, wind_speed_10m: 14.7, wind_direction_10m: 324, precipitation: 0,
+  } });
+  assert.strictEqual(w.pressure, 1010, 'sollte surface_pressure nutzen (vergleichbar mit F1)');
+  const nurMsl = meteo.mapOpenMeteo({ current: { temperature_2m: 20, pressure_msl: 1013.2 } });
+  assert.strictEqual(nurMsl.pressure, 1013, 'Ersatzwert pressure_msl');
+});
+
+test('Open-Meteo-URL trägt Koordinaten und alle Felder', () => {
+  const u = meteo.openMeteoUrl(25.49, 51.4542);
+  assert.ok(u.includes('latitude=25.490'), u);
+  assert.ok(u.includes('longitude=51.454'), u);
+  assert.ok(u.includes('surface_pressure'), u);
+  assert.ok(u.includes('temperature_2m'), u);
+});
+
+/* ---------------- 18. Wiener Zeit + aufgeräumte Einstellungen ---------------- */
+console.log('\n=== 18. Wiener Zeit und aufgeräumte Einstellungen ===');
+
+test('fmtTimeVienna rechnet F1-Zeitstempel ohne Z als UTC (Winter + Sommer)', () => {
+  assert.strictEqual(fmt.fmtTimeVienna('2026-11-28T18:00:00'), '19:00');
+  assert.strictEqual(fmt.fmtTimeVienna('2026-11-28T18:00:00Z'), '19:00');
+  assert.strictEqual(fmt.fmtTimeVienna('2026-06-28T18:00:00Z'), '20:00');
+  assert.strictEqual(fmt.fmtTimeVienna(null), '');
+  assert.strictEqual(fmt.fmtTimeVienna('unsinn'), '');
+});
+
+test('Gerätezeit-Funktion fmtTimeLocal ist entfernt', () => {
+  assert.strictEqual(fmt.fmtTimeLocal, undefined);
+});
+
+test('Tote Vorbericht-Einstellungen sind entfernt', () => {
+  assert.strictEqual('notifyTvPreshow' in S, false);
+  assert.strictEqual('leadTvPreshow' in S, false);
+  assert.strictEqual('notifyTvPreshow' in Object.assign({}, S), false);
+});
+
+/* ---------------- Auswertung: wartet auf ALLE async-Prüfungen ---------------- */
+Promise.all(pending).then(() => {
+  console.log('\n==============================================');
+  console.log(`  ${pass} Prüfungen bestanden, ${fail.length} fehlgeschlagen`);
+  console.log('==============================================\n');
+  if (fail.length > 0) {
+    for (const [name, msg] of fail) console.log(`FEHLER: ${name} -> ${msg}`);
+    process.exit(1);
+  }
 });

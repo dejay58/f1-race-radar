@@ -8,7 +8,7 @@ import { SessionRow, WeekendCard } from '../components/Sessions';
 import { Button, Card, Chip, KeyValue, SectionTitle } from '../components/ui';
 import { KIND_ICON } from '../lib/broadcasters';
 import { leadMinutesFor } from '../lib/notifications';
-import { countdown, fmtDayShort, fmtTime } from '../lib/time';
+import { countdown, fmtDayShort, fmtFull, fmtTime } from '../lib/time';
 import type { AppState } from '../state/useAppState';
 import { colors, fonts, spacing } from '../theme';
 
@@ -102,7 +102,10 @@ export function UebersichtScreen({
       <SectionTitle>Status</SectionTitle>
       <Card>
         <KeyValue k="Kalender" v={state.payload?.source || '–'} />
-        <KeyValue k="Aktualisiert" v={state.payload ? new Date(state.payload.fetchedAtUtc).toLocaleString() : '–'} />
+        <KeyValue
+          k="Aktualisiert"
+          v={state.payload ? `${fmtFull(state.payload.fetchedAtUtc)} (Wiener Zeit)` : '–'}
+        />
         <KeyValue k="Sessions gesamt" v={String(state.sessions.length)} />
         <KeyValue
           k="TV-Programm"

@@ -92,7 +92,7 @@ function Row({ d, sel, onOpen }: { d: PDriver; sel: boolean; onOpen: (n: number)
         {d.best || ''}
         {d.fastest ? '★' : ''}
       </Text>
-      {d.sectors.map((s, i) => (
+      {(d.sectors ?? []).map((s, i) => (
         <Text key={i} style={[styles.cellText, { width: W.sec, color: clsColor(s.cls) || '#c6cbdd' }]}>
           {s.v || '–'}
         </Text>

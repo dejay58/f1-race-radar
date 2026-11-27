@@ -75,22 +75,22 @@ export function DriverModal({ d, onClose }: { d: PDriver | null; onClose: () => 
                   <DCell k="Status" v={d.status || 'On Track'} />
                 </View>
 
-                {Object.keys(d.speeds).length > 0 && (
+                {Object.keys(d.speeds ?? {}).length > 0 && (
                   <>
                     <Text style={styles.sec}>GESCHWINDIGKEITSFALLEN</Text>
                     <View style={styles.grid}>
-                      {Object.keys(d.speeds).map((k) => (
+                      {Object.keys(d.speeds ?? {}).map((k) => (
                         <DCell key={k} k={k} v={`${d.speeds[k]} km/h`} />
                       ))}
                     </View>
                   </>
                 )}
 
-                {d.sectors.some((s) => s.v) && (
+                {(d.sectors ?? []).some((s) => s.v) && (
                   <>
                     <Text style={styles.sec}>SEKTOREN (LETZTE RUNDE)</Text>
                     <View style={styles.grid}>
-                      {d.sectors.map((s, i) => (
+                      {(d.sectors ?? []).map((s, i) => (
                         <DCell key={i} k={`Sektor ${i + 1}`} v={s.v || '–'} cls={s.cls} />
                       ))}
                     </View>
@@ -118,12 +118,12 @@ export function DriverModal({ d, onClose }: { d: PDriver | null; onClose: () => 
                   </>
                 )}
 
-                {d.stints.length > 0 && (
+                {(d.stints ?? []).length > 0 && (
                   <>
                     <Text style={styles.sec}>STINTS</Text>
                     <View style={styles.stints}>
-                      {d.stints.map((s) => (
-                        <View key={s.n} style={[styles.stintChip, { backgroundColor: tyreColor(s.compound) }]}>
+                      {(d.stints ?? []).map((s, i) => (
+                        <View key={`${s.n}-${i}`} style={[styles.stintChip, { backgroundColor: tyreColor(s.compound) }]}>
                           <Text style={[styles.stintText, { color: contrastText(tyreColor(s.compound)) }]}>
                             {tyreLetter(s.compound)} · Stint {s.n} · {s.age} R
                           </Text>

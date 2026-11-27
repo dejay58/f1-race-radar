@@ -15,7 +15,7 @@ import Constants from 'expo-constants';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState as RNAppState } from 'react-native';
 
-import { SESSION_DURATION_MIN } from '../lib/time';
+import { fmtFull, SESSION_DURATION_MIN } from '../lib/time';
 import { allSessions, loadCalendar, nextSession, nextWeekend, upcomingWeekends, type CalendarPayload } from '../lib/calendar';
 import { applyTvToCalendar, fetchTvFeed } from '../lib/tv';
 import { configureNotifications, countScheduled, syncReminders, type SyncResult } from '../lib/notifications';
@@ -68,6 +68,17 @@ export function useAppState(): AppState {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
+  /**
+   * Uhr-Ticker: „Nächste Session", das Live-Fenster und die Countdowns hängen
+   * an der aktuellen Zeit. Ohne Ticker altern sie, solange die App offen bleibt
+   * – die Live-Verbindung würde dann z. B. nicht automatisch aufgehen.
+   */
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setClock(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
   // Live-Zustand abonnieren
   useEffect(() => liveClient.subscribe(setLive), []);
 
@@ -92,7 +103,9 @@ export function useAppState(): AppState {
         const cached = await storage.loadCalendar();
         if (cached) {
           setPayload(cached);
-          setError(`Kalender nicht erreichbar – gespeicherter Stand vom ${new Date(cached.fetchedAtUtc).toLocaleString()}`);
+          setError(
+            `Kalender nicht erreichbar – gespeicherter Stand vom ${fmtFull(cached.fetchedAtUtc)} (Wiener Zeit)`,
+          );
           await syncRemindersNow(cached, settingsRef.current);
           return;
         }
@@ -156,8 +169,8 @@ export function useAppState(): AppState {
 
   /** Läuft gerade (oder gleich) eine Session, für die Live-Daten sinnvoll sind? */
   const liveAutoWindow = useMemo(() => {
-    const now = Date.now();
-    const cfg = settingsRef.current;
+    const now = clock;
+    const cfg = settings;
     if (!payload) return { active: false, session: null, reason: 'kein Kalender geladen' };
     for (const session of allSessions(payload)) {
       const lead = cfg.liveLeadMin * 60_000;
@@ -172,19 +185,34 @@ export function useAppState(): AppState {
       }
     }
     return { active: false, session: null, reason: 'außerhalb eines Session-Fensters' };
-  }, [payload, live.connection.status, settings.liveAutoConnect]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    payload,
+    clock,
+    live.connection.status,
+    settings.liveAutoConnect,
+    settings.liveLeadMin,
+    settings.liveTrailMin,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Automatisch verbinden / trennen
   useEffect(() => {
     if (!ready) return;
     liveClient.fallbackUrl = settings.useFallbackServer ? FALLBACK_LIVE_URL : null;
+    // Damit ein veralteter Backup-Stand nicht als laufende Session durchgeht
+    liveClient.expectedSessionName = liveAutoWindow.session?.raceName ?? null;
     if (settings.liveAutoConnect && liveAutoWindow.active && live.connection.status === 'aus') {
       void liveClient.start('automatisch');
     } else if (!liveAutoWindow.active && live.connection.status !== 'aus' && live.connection.mode === 'direct') {
       liveClient.stop('Fenster beendet');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, liveAutoWindow.active, settings.liveAutoConnect, settings.useFallbackServer]);
+  }, [
+    ready,
+    liveAutoWindow.active,
+    liveAutoWindow.session,
+    settings.liveAutoConnect,
+    settings.useFallbackServer,
+  ]);
 
   // Nach dem Aufwachen aus dem Hintergrund: Erinnerungen prüfen + Live neu verbinden
   useEffect(() => {
@@ -205,7 +233,7 @@ export function useAppState(): AppState {
     else liveClient.stop('manuell');
   }, []);
 
-  const now = Date.now();
+  const now = clock;
   /** Kalender mit den Einstellungen verrechnet (Vorlaufzeiten, Stummschaltungen) */
   const decorated = useMemo(
     () => (payload ? decorate(payload, settings) : null),

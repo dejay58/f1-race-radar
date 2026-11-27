@@ -187,19 +187,19 @@ export function RadioCard({ s }: { s: PitwallState }) {
 /* ---------------- Strategie (Stints) ---------------- */
 
 export function StrategyCard({ s }: { s: PitwallState }) {
-  const drs = s.drivers.filter((d) => d.stints.length);
+  const drs = s.drivers.filter((d) => (d.stints ?? []).length);
   if (!drs.length) return <Text style={styles.emptyNote}>Keine Stint-Daten</Text>;
-  const total = Math.max(1, ...drs.map((d) => d.stints.reduce((a, x) => a + x.age, 0)));
+  const total = Math.max(1, ...drs.map((d) => (d.stints ?? []).reduce((a, x) => a + (x.age || 0), 0)));
   return (
     <View>
       {drs.map((d) => {
-        const sum = d.stints.reduce((a, x) => a + x.age, 0) || 1;
-        const stops = Math.max(0, d.stints.length - 1);
+        const sum = (d.stints ?? []).reduce((a, x) => a + (x.age || 0), 0) || 1;
+        const stops = Math.max(0, (d.stints ?? []).length - 1);
         return (
           <View key={d.num} style={styles.stRow}>
             <Text style={styles.stTla}>{d.tla || `#${d.num}`}</Text>
             <View style={[styles.stBar, { maxWidth: `${Math.round((100 * sum) / total)}%` }]}>
-              {d.stints.map((st, i) => (
+              {(d.stints ?? []).map((st, i) => (
                 <View
                   key={i}
                   style={[styles.stSeg, { backgroundColor: tyreColor(st.compound), flexGrow: Math.max(1, st.age) }]}
@@ -225,7 +225,8 @@ export function TempoCard({ s }: { s: PitwallState }) {
     .slice(0, 5);
   const sp = s.drivers
     .map((d) => {
-      const raw = d.bestSpeeds.ST || d.speeds.ST || d.speeds.STI || d.speeds.TR || d.bestSpeeds.FL || d.speeds.FL || '';
+      const raw =
+        d.bestSpeeds?.ST || d.speeds?.ST || d.speeds?.STI || d.speeds?.TR || d.bestSpeeds?.FL || d.speeds?.FL || '';
       const n = parseInt(raw, 10);
       return { d, n: Number.isFinite(n) ? n : null };
     })
@@ -335,15 +336,16 @@ export function WmCard({ s }: { s: PitwallState }) {
       <View key={i} style={styles.wmRow}>
         <Text style={styles.wmP}>{e.position}</Text>
         <Text style={styles.wmN} numberOfLines={1}>
-          {e.name || '–'}
+          {e.code || e.name || '–'}
         </Text>
         <Text style={styles.wmPts}>{e.points || ''}</Text>
       </View>
     ));
+  const fetchedMs = Date.parse(String(s.schedule.wmFetched ?? ''));
   return (
     <View>
-      {!!s.schedule.wmFetched && (
-        <Text style={styles.hint}>Stand {String(s.schedule.wmFetched).slice(11, 16)} UTC</Text>
+      {!!s.schedule.wmFetched && Number.isFinite(fetchedMs) && (
+        <Text style={styles.hint}>Stand {fmtTime(fetchedMs)} Wiener Zeit</Text>
       )}
       <View style={{ flexDirection: 'row', gap: 12 }}>
         <View style={{ flex: 1 }}>

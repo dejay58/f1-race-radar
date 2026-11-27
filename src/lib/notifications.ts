@@ -155,9 +155,20 @@ export interface SyncResult {
   kept: number;
   removed: number;
   total: number;
+  /** Wegen des iOS-Limits (64) nicht eingeplant – rückt beim nächsten Sync nach */
+  skipped: number;
   permissionsGranted: boolean;
   errors: string[];
 }
+
+/**
+ * iOS nimmt pro App höchstens 64 ausstehende lokale Mitteilungen an; alles
+ * darüber wird still verworfen – das wären ausgerechnet die letzten Rennen der
+ * Saison. Deshalb wird nur ein rollierendes Fenster der nächsten Termine
+ * eingeplant. Jeder Sync (App-Start, Vordergrund, Refresh, Einstellungsänderung)
+ * schiebt das Fenster nach.
+ */
+export const MAX_SCHEDULED = 60;
 
 /**
  * Gleicht den Zeitplan im Gerät mit dem Kalender ab: Neue Erinnerungen werden
@@ -168,7 +179,15 @@ export async function syncReminders(
   settings: Settings,
   nowUtcMs: number = Date.now(),
 ): Promise<SyncResult> {
-  const result: SyncResult = { added: 0, kept: 0, removed: 0, total: 0, permissionsGranted: false, errors: [] };
+  const result: SyncResult = {
+    added: 0,
+    kept: 0,
+    removed: 0,
+    total: 0,
+    skipped: 0,
+    permissionsGranted: false,
+    errors: [],
+  };
 
   const granted = await ensurePermissions();
   result.permissionsGranted = granted;
@@ -181,14 +200,29 @@ export async function syncReminders(
   const previousByUid = new Map(previous.map((e) => [e.uid, e]));
   const next: ScheduledEntry[] = [];
 
+  // Erster Durchlauf: welche Termine sind grundsätzlich fällig, und welche
+  // davon passen ins iOS-Fenster der nächsten MAX_SCHEDULED Mitteilungen?
+  const candidates: Array<{ uid: string; notifyAt: number }> = [];
+  for (const weekend of payload.weekends) {
+    for (const session of weekend.sessions) {
+      const notifyAt = session.startUtc - leadMinutesFor(session.kind, settings) * 60_000;
+      if (!shouldRemind(session, settings) || notifyAt <= nowUtcMs) continue;
+      candidates.push({ uid: session.uid, notifyAt });
+    }
+  }
+  candidates.sort((a, b) => a.notifyAt - b.notifyAt);
+  const allowed = new Set(candidates.slice(0, MAX_SCHEDULED).map((c) => c.uid));
+  result.skipped = Math.max(0, candidates.length - allowed.size);
+
   for (const weekend of payload.weekends) {
     for (const session of weekend.sessions) {
       const lead = leadMinutesFor(session.kind, settings);
       const notifyAt = session.startUtc - lead * 60_000;
       const existing = previousByUid.get(session.uid);
 
-      // Vergangene Termine nicht mehr einplanen; bereits geplante behalten.
-      if (!shouldRemind(session, settings) || notifyAt <= nowUtcMs) {
+      // Vergangene/stumme Termine und alles außerhalb des iOS-Fensters nicht
+      // einplanen; eine bestehende Planung dann wegnehmen.
+      if (!shouldRemind(session, settings) || notifyAt <= nowUtcMs || !allowed.has(session.uid)) {
         if (existing && existing.notifyAtUtc > nowUtcMs) {
           await cancelIds(existing.ids);
           result.removed += 1;
@@ -295,7 +329,7 @@ export async function sendTestNow(soundId?: string): Promise<boolean> {
     await Notifications.scheduleNotificationAsync({
       content: {
         title: '🏁 Formel 1 – Testmitteilung',
-        body: 'So sieht eine Erinnerung aus.\nStart: in Kürze\n📺 ORF 1',
+        body: 'So klingt deine Erinnerung.\nTon und Vorlaufzeiten kannst du hier einstellen.',
         sound: soundValueFor(soundId),
         categoryIdentifier: CATEGORY_ID,
       },

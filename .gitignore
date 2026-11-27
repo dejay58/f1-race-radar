@@ -39,3 +39,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Zugangsdaten (Zertifikat, Provisioning-Profil, p12-Passwort)
+# bleiben bewusst nur lokal auf der Platte – EAS braucht sie, das Repo nicht.
+credentials.json
+credentials/

@@ -3,6 +3,8 @@
  * damit Zeiten, Pfeile und Farben 1:1 gleich aussehen.
  */
 
+import { toVienna } from '../time';
+
 /** Status-Codes des F1-Feeds -> Bedeutungsklasse (wie Web: purple/green/yellow). */
 export function statusCls(code: any): string {
   const n = Number(code);
@@ -180,14 +182,14 @@ export function ageStr(iso: string | number | null | undefined): string {
   return `vor ${Math.round(d / 3600)} h`;
 }
 
-/** Uhrzeit HH:MM aus ISO-Zeitstempel (Gerätezeit, wie Web toLocaleTimeString). */
-export function fmtTimeLocal(iso: string | null | undefined): string {
+/** Uhrzeit HH:MM aus ISO-Zeitstempel in Wiener Zeit (nie Gerätezeit). */
+export function fmtTimeVienna(iso: string | null | undefined): string {
   if (!iso) return '';
-  const t = Date.parse(iso);
+  const t = Date.parse(/Z|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`);
   if (!Number.isFinite(t)) return '';
-  const d = new Date(t);
+  const v = toVienna(t);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${pad(v.hour)}:${pad(v.minute)}`;
 }
 
 /** Lesbarer Text für den weißen/hellen Kontrast (Karten-Farben). */

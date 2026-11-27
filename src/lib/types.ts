@@ -83,8 +83,6 @@ export interface Settings {
   leadPractice: number;
   /** Auch an Trainings erinnern (Standard: nur Anzeige) */
   notifyPractice: boolean;
-  notifyTvPreshow: boolean;
-  leadTvPreshow: number;
   remindersEnabled: boolean;
   liveAutoConnect: boolean;
   liveLeadMin: number;
@@ -107,8 +105,6 @@ export const DEFAULT_SETTINGS: Settings = {
   leadSprint: 15,
   leadPractice: 10,
   notifyPractice: false,
-  notifyTvPreshow: false,
-  leadTvPreshow: 1,
   remindersEnabled: true,
   liveAutoConnect: true,
   liveLeadMin: 20,

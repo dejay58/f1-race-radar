@@ -56,6 +56,91 @@ const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64IDX: Record<string, number> = {};
 for (let i = 0; i < B64.length; i++) B64IDX[B64[i]] = i;
 
+/**
+ * Fahrer-Datensatz aus einem fremden Snapshot (Demo-Aufzeichnung, Webspace-
+ * Backup) in die volle Form bringen. Diese Quellen sind unvollständig – z. B.
+ * fehlt einzelnen Fahrern `bestSpeeds` oder `stints`. Ohne Normalisierung
+ * greift die UI ins Leere und die App stürzt ab (Passierte beim Demo-Modus).
+ */
+export function normalizeDriver(d: any): PDriver {
+  const o = isObj(d) ? d : {};
+  const record = (v: any): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (isObj(v)) {
+      for (const k of Object.keys(v)) {
+        if (v[k] != null && v[k] !== '') out[k] = String(v[k]);
+      }
+    }
+    return out;
+  };
+  const sectors: PSector[] = Array.isArray(o.sectors)
+    ? o.sectors.map((s: any) => ({
+        v: isObj(s) && s.v != null ? String(s.v) : null,
+        cls: String(isObj(s) ? s.cls ?? '' : ''),
+        mini: Array.isArray(s?.mini) ? s.mini.map((m: any) => Number(m) || 0) : [],
+      }))
+    : [];
+  const stints: PStint[] = Array.isArray(o.stints)
+    ? o.stints.map((s: any, i: number) => ({
+        n: num(isObj(s) ? s.n : null) ?? i + 1,
+        compound: String(isObj(s) ? s.compound ?? '' : ''),
+        age: num(isObj(s) ? s.age : null) ?? 0,
+      }))
+    : [];
+  const t = isObj(o.tyre) ? o.tyre : null;
+  return {
+    num: num(o.num) ?? 0,
+    tla: String(o.tla ?? ''),
+    name: String(o.name ?? o.tla ?? ''),
+    fullName: String(o.fullName ?? o.name ?? o.tla ?? ''),
+    headshot: String(o.headshot ?? ''),
+    team: String(o.team ?? ''),
+    color: String(o.color ?? ''),
+    pos: num(o.pos),
+    grid: num(o.grid),
+    gap: String(o.gap ?? ''),
+    interval: String(o.interval ?? ''),
+    last: String(o.last ?? ''),
+    lastCls: String(o.lastCls ?? ''),
+    best: String(o.best ?? ''),
+    bestCls: String(o.bestCls ?? ''),
+    fastest: !!o.fastest,
+    sectors,
+    speeds: record(o.speeds),
+    bestSpeeds: record(o.bestSpeeds),
+    tyre: t
+      ? { compound: String(t.compound ?? ''), age: num(t.age) ?? 0, neu: !!(t.neu ?? t.new) }
+      : null,
+    stints,
+    status: String(o.status ?? ''),
+    inPit: !!o.inPit,
+    penalty: String(o.penalty ?? ''),
+    telemetry: isObj(o.telemetry) ? (o.telemetry as PTelemetry) : null,
+  };
+}
+
+/** Wetter-Datensatz aus einem Snapshot absichern (Zahlen, Asphalt ggf. null). */
+export function normalizeWeather(w: any): PitwallState['weather'] {
+  if (!isObj(w)) return null;
+  const n = (v: any, fallback = 0): number => {
+    const x = typeof v === 'number' ? v : parseFloat(String(v ?? ''));
+    return Number.isFinite(x) ? x : fallback;
+  };
+  const track = w.track == null || w.track === '' || !Number.isFinite(parseFloat(String(w.track)))
+    ? null
+    : Math.round(parseFloat(String(w.track)) * 10) / 10;
+  return {
+    air: Math.round(n(w.air) * 10) / 10,
+    track,
+    humidity: Math.round(n(w.humidity)),
+    pressure: Math.round(n(w.pressure)),
+    rainfall: n(w.rainfall),
+    windSpeed: Math.round(n(w.windSpeed) * 10) / 10,
+    windDir: Math.round(n(w.windDir)),
+    source: w.source === 'meteo' ? 'meteo' : 'f1',
+  };
+}
+
 export function base64ToBytes(input: string): Uint8Array {
   const clean = input.replace(/[^A-Za-z0-9+/=]/g, '');
   const out: number[] = [];
@@ -229,9 +314,19 @@ export class PitwallEngine {
       lap: s.lap ?? base.session.lap,
       qualiPart: s.qualiPart ?? null,
     };
-    base.drivers = Array.isArray(json.drivers) ? json.drivers : [];
-    base.weather = json.weather ?? null;
-    base.weatherHist = Array.isArray(json.weatherHist) ? json.weatherHist : [];
+    base.drivers = Array.isArray(json.drivers) ? json.drivers.map(normalizeDriver) : [];
+    base.weather = normalizeWeather(json.weather);
+    base.weatherHist = Array.isArray(json.weatherHist)
+      ? json.weatherHist
+          .filter((h: any) => isObj(h))
+          .map((h: any) => {
+            const f = (v: any): number => {
+              const x = typeof v === 'number' ? v : parseFloat(String(v ?? ''));
+              return Number.isFinite(x) ? x : 0;
+            };
+            return { t: f(h.t), air: f(h.air), track: f(h.track), wind: f(h.wind) };
+          })
+      : [];
     base.raceControl = Array.isArray(json.raceControl) ? json.raceControl : [];
     base.radio = Array.isArray(json.radio) ? json.radio : [];
     base.cars = Array.isArray(json.cars) ? json.cars : [];

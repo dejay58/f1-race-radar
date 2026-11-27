@@ -10,6 +10,8 @@ import type { PSchedule, PStanding } from './types';
 
 const UA = 'F1RaceRadar/1.0 (iPhone; iOS; de-AT)';
 const CACHE_KEY = 'pitwallWmV1';
+/** Harte Zeitgrenze pro Anfrage – sonst blockiert ein hängender Host die Kachel. */
+const FETCH_TIMEOUT_MS = 12_000;
 
 export function buildSchedule(sessions: Session[], nowMs: number): PSchedule {
   const upcoming = sessions
@@ -43,27 +45,71 @@ export function buildSchedule(sessions: Session[], nowMs: number): PSchedule {
   };
 }
 
-function parseStandings(json: any, listKey: string, rowKey: string): PStanding[] {
+/**
+ * Ergast-Antwort in Tabellenzeilen übersetzen.
+ * Wichtig: Fahrer UND Konstrukteure liegen beide unter `StandingsLists`,
+ * nur mit unterschiedlichem Zeilenschlüssel.
+ */
+export function parseStandings(json: any, listKey: string, rowKey: string): PStanding[] {
   const list = json?.MRData?.StandingsTable?.[listKey] ?? [];
   const out: PStanding[] = [];
+  if (!Array.isArray(list)) return out;
   for (const entry of list) {
     const row = entry?.[rowKey];
     if (!Array.isArray(row)) continue;
     for (const r of row) {
+      const code = r?.Driver?.code ? String(r.Driver.code) : '';
       out.push({
-        position: r.position ?? '',
-        name: r.Driver
+        position: r?.position ?? '',
+        name: r?.Driver
           ? `${r.Driver.givenName?.[0] ?? ''}. ${r.Driver.familyName ?? ''}`.trim()
-          : (r.Constructor?.name ?? ''),
-        points: r.points ?? '',
+          : (r?.Constructor?.name ?? ''),
+        ...(code ? { code } : {}),
+        points: r?.points ?? '',
       });
     }
   }
   return out;
 }
 
-/** WM-Stand laden (mit 6-h-Cache im Speicher des Geräts). */
-export async function loadStandings(season: number, force = false): Promise<{ wm: PStanding[]; wmTeams: PStanding[]; fetched: string }> {
+/** JSON mit Zeitgrenze holen; null bei Fehler, Timeout oder HTTP-Status != 2xx. */
+export async function getJson(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Quellen je Saison – erst die API direkt, dann der Webspace-Spiegel.
+ * Der Spiegel braucht den standings-Zweig in kalender.php.
+ */
+export const STANDINGS_SOURCES: Array<(season: string, path: string) => string> = [
+  (s, path) => `https://api.jolpi.ca/ergast/f1/${s}/${path}.json`,
+  (s, path) => `https://radarf1.dronepix.at/kalender.php?standings=${path}&season=${s}`,
+];
+
+/**
+ * WM-Stand laden (mit 6-h-Cache im Gerätespeicher).
+ *
+ * Jahreswechsel automatisch: laufende Saison → „current" → Vorjahr.
+ * Fahrer und Teams werden bewusst aus DERSELBEN Saison und Quelle geholt,
+ * damit beide Spalten denselben Rundenstand zeigen.
+ */
+export async function loadStandings(
+  season: number,
+  force = false,
+): Promise<{ wm: PStanding[]; wmTeams: PStanding[]; fetched: string }> {
   try {
     const raw = await AsyncStorage.getItem(CACHE_KEY);
     if (raw && !force) {
@@ -76,33 +122,32 @@ export async function loadStandings(season: number, force = false): Promise<{ wm
   } catch {
     /* Cache egal */
   }
-  const grab = async (path: string, listKey: string, rowKey: string) => {
-    // Jahreswechsel automatisch: erst die laufende Saison, dann "current"
-    // (außerhalb der Saison), dann die letzte abgeschlossene.
-    const seasons = Array.from(new Set([String(season), 'current', String(season - 1)]));
-    for (const s of seasons) {
-      const urls = [
-        `https://api.jolpi.ca/ergast/f1/${s}/${path}.json`,
-        `https://radarf1.dronepix.at/kalender.php?standings=${path}&season=${s}`,
-      ];
-      for (const url of urls) {
-        try {
-          const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
-          if (!res.ok) continue;
-          const json = await res.json();
-          const list = parseStandings(json, listKey, rowKey);
-          if (list.length) return list;
-        } catch {
-          /* nächste Quelle */
+
+  const seasons = Array.from(new Set([String(season), 'current', String(season - 1)]));
+  let wm: PStanding[] = [];
+  let wmTeams: PStanding[] = [];
+
+  search: for (const s of seasons) {
+    for (const url of STANDINGS_SOURCES) {
+      const drivers = parseStandings(await getJson(url(s, 'driverStandings')), 'StandingsLists', 'DriverStandings');
+      if (!drivers.length) continue;
+      wm = drivers;
+      // Teams aus derselben Quelle; falls die leer bleibt, die anderen Quellen probieren
+      for (const teamUrl of STANDINGS_SOURCES) {
+        const teams = parseStandings(
+          await getJson(teamUrl(s, 'constructorStandings')),
+          'StandingsLists',
+          'ConstructorStandings',
+        );
+        if (teams.length) {
+          wmTeams = teams;
+          break;
         }
       }
+      break search;
     }
-    return [] as PStanding[];
-  };
-  const [wm, wmTeams] = await Promise.all([
-    grab('driverStandings', 'StandingsLists', 'DriverStandings'),
-    grab('constructorStandings', 'StandingsLists', 'ConstructorStandings'),
-  ]);
+  }
+
   const fetched = new Date().toISOString();
   // Leere Ergebnisse NICHT cachen – sonst friert ein Fehlversuch 6 h ein.
   if (wm.length || wmTeams.length) {

@@ -157,12 +157,18 @@ export function LiveScreen({ state }: { state: AppState }) {
   }, [state.sessions, standings, tick > 0 ? Math.floor(tick / 30) : 0]);
 
   /* Wetter-Fallback: Open-Meteo an der Strecke, bis der F1-Feed selbst sendet */
+  const meteoTargetRef = useRef<string | null>(null);
   useEffect(() => {
     let alive = true;
     const load = () => {
       if (pw.weather) return; // offizielle F1-Daten haben Vorrang
       const target = meteoTarget(state.sessions, Date.now());
       if (!target) return;
+      // Anderes Rennwochenende -> alte Werte nicht weiteranzeigen
+      if (meteoTargetRef.current !== target.uid) {
+        meteoTargetRef.current = target.uid;
+        setMeteo(null);
+      }
       void fetchTrackWeather(target.lat as number, target.lon as number).then((w) => {
         if (alive && w) setMeteo(w);
       });

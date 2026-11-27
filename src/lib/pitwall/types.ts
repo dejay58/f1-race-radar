@@ -109,6 +109,8 @@ export interface PScheduleEntry {
 export interface PStanding {
   position: number | string;
   name: string;
+  /** Drei-Buchstaben-Kürzel (wie die Web-Pitwall) – fehlt bei Teams */
+  code?: string;
   points: string;
 }
 
