@@ -264,6 +264,88 @@ async function requestWithTimeout(
  */
 export const BACKUP_MAX_AGE_MS = 2 * 3600 * 1000;
 
+/** Abstand der Backup-Abfragen (Web-Spiegel). */
+export const BACKUP_POLL_MS = 3000;
+
+/**
+ * Mindestabstand zwischen zwei UI-Benachrichtigungen. Der Feed liefert während
+ * einer Session leicht 10–30 Meldungen pro Sekunde. Jede einzeln durch
+ * Zustandsaufbau und React zu jagen blockierte den JS-Thread – die Tabelle
+ * wirkte träge, obwohl die Daten längst angekommen waren.
+ */
+export const EMIT_MIN_INTERVAL_MS = 200;
+
+/**
+ * Verbindungsversuche, bevor die Ausweichroute endgültig übernimmt.
+ * Früher: 6 Versuche mit bis zu 8 s Pause ⇒ im Fehlerfall ~31 s ohne Daten.
+ * Jetzt: 4 Versuche mit 600/1200/1800/2400 ms ⇒ ~6 s, und das Backup läuft
+ * währenddessen sowieso schon ('warm').
+ */
+export const MAX_CONNECT_ATTEMPTS = 4;
+
+/** Wartezeit zwischen zwei Verbindungsversuchen (attempt zählt ab 1). */
+export function retryDelayMs(attempt: number): number {
+  return Math.min(600 * Math.max(1, attempt), 2400);
+}
+
+/** Darf jetzt gezeichnet werden, oder wird der Stand gebündelt? */
+export function shouldFlush(
+  lastAt: number | null,
+  nowMs: number,
+  minInterval: number = EMIT_MIN_INTERVAL_MS,
+): boolean {
+  return lastAt == null || nowMs - lastAt >= minInterval;
+}
+
+export type BackupMode = 'aus' | 'warm' | 'primary';
+
+/**
+ * Frische und Herkunft eines Backup-Stands (rein, damit ohne Netz testbar).
+ * Maßgeblich ist `stats.dataAgeSec` vom Spiegel; fehlt sie, wird das Alter aus
+ * `feed.lastData` gerechnet.
+ */
+export function backupFreshness(
+  snap: any,
+  nowMs: number = Date.now(),
+): { meeting: string; ageMs: number | null; lastDataMs: number; reason: string } {
+  const meeting = String(snap?.session?.meeting ?? '');
+  const lastDataMs = Date.parse(String(snap?.feed?.lastData ?? ''));
+  const dataAgeSec = Number(snap?.stats?.dataAgeSec);
+  const ageMs = Number.isFinite(dataAgeSec)
+    ? dataAgeSec * 1000
+    : Number.isFinite(lastDataMs)
+      ? nowMs - lastDataMs
+      : null;
+  const age = ageMs != null ? `, ${Math.round(ageMs / 60000)} min alt` : '';
+  return { meeting, ageMs, lastDataMs, reason: `${meeting || 'unbekannte Session'}${age}` };
+}
+
+/**
+ * Was mit einer Backup-Antwort passiert.
+ * 'warm' heißt: die Direktverbindung wird gerade erst aufgebaut, das Backup soll
+ * nur die Wartezeit überbrücken. Ein alter oder fremder Stand darf dann NICHT
+ * als Fehler erscheinen – sonst meldet die App „Backup unbrauchbar", während
+ * der offizielle Feed noch ganz normal verhandelt.
+ */
+export function backupDecision(input: {
+  mode: BackupMode;
+  directHasData: boolean;
+  httpOk: boolean;
+  ageMs: number | null;
+  wrongSession: boolean;
+  maxAgeMs?: number;
+}): 'uebernehmen' | 'ignorieren' | 'unbrauchbar' {
+  const maxAge = input.maxAgeMs ?? BACKUP_MAX_AGE_MS;
+  if (input.mode === 'aus') return 'ignorieren';
+  if (input.directHasData) return 'ignorieren';
+  if (!input.httpOk || input.wrongSession) return input.mode === 'warm' ? 'ignorieren' : 'unbrauchbar';
+  if (input.ageMs != null && input.ageMs > maxAge) return input.mode === 'warm' ? 'ignorieren' : 'unbrauchbar';
+  return 'uebernehmen';
+}
+
+/** Topics, die beweisen, dass der Direktfeed wirklich inhaltlich liefert. */
+const DIRECT_SWITCH_TOPICS = ['DriverList', 'TimingData', 'SessionInfo', 'SessionData'];
+
 export class LiveTimingClient {
   topics: Record<string, any> = {};
   status: LiveStatus = 'aus';
@@ -277,14 +359,25 @@ export class LiveTimingClient {
   lastMessageAt: number | null = null;
   startedAt: number | null = null;
   mode: 'direct' | 'fallback' = 'direct';
+  /** 'warm' = Backup überbrückt nur den Aufbau, 'primary' = Notbetrieb. */
+  backupMode: BackupMode = 'aus';
+  /** Lage der Ausweichroute, ohne den Status der Direktverbindung zu ändern. */
+  backupDetail = '';
+  /**
+   * Vom Live-Tab gesetzt: solange er offen ist, darf die automatische
+   * Fenster-Verwaltung die Verbindung nicht beenden (sonst würde sie genau dann
+   * getrennt, wenn der Nutzer zuschaut, aber kein Session-Fenster läuft).
+   */
+  keepAlive = false;
 
   private listeners = new Set<Listener>();
+  private lastEmitAt: number | null = null;
+  private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private ws: WebSocket | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private fallbackTimer: ReturnType<typeof setInterval> | null = null;
   private stopRequested = true;
-  private reconnectDelayMs = 1500;
   private cookie = '';
   /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
   fallbackUrl: string | null = null;
@@ -301,7 +394,26 @@ export class LiveTimingClient {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Benachrichtigt die Oberfläche – gebündelt auf höchstens fünf Bilder pro
+   * Sekunde, mit garantierter Nachlieferung des letzten Stands.
+   */
   private emit(): void {
+    const now = Date.now();
+    if (shouldFlush(this.lastEmitAt, now)) {
+      this.lastEmitAt = now;
+      this.emitNow();
+      return;
+    }
+    if (this.emitTimer) return;
+    this.emitTimer = setTimeout(() => {
+      this.emitTimer = null;
+      this.lastEmitAt = Date.now();
+      this.emitNow();
+    }, EMIT_MIN_INTERVAL_MS);
+  }
+
+  private emitNow(): void {
     const snap = this.snapshot();
     for (const l of Array.from(this.listeners)) {
       try {
@@ -322,12 +434,21 @@ export class LiveTimingClient {
     if (this.connected || this.connecting) return;
     this.stopRequested = false;
     this.setPartial({ connecting: true, status: 'verbinde', detail: reason, blocked: false });
+    // Nicht erst warten, bis die Direktverbindung steht: der Spiegel liefert
+    // innerhalb von ~1 s einen kompletten Stand und verschwindet wieder, sobald
+    // der offizielle Feed selbst Daten schickt.
+    this.startBackup('warm');
     await this.connectLoop();
   }
 
   stop(_reason = 'manuell'): void {
     this.stopRequested = true;
     this.clearTimers();
+    this.stopBackup();
+    if (this.emitTimer) {
+      clearTimeout(this.emitTimer);
+      this.emitTimer = null;
+    }
     try {
       this.ws?.close();
     } catch {
@@ -354,11 +475,10 @@ export class LiveTimingClient {
 
   private async connectLoop(): Promise<void> {
     let attempt = 0;
-    while (!this.stopRequested && attempt < 6) {
+    while (!this.stopRequested && attempt < MAX_CONNECT_ATTEMPTS) {
       try {
         const ok = await this.connectOnce(WS_URL_VARIANTS[attempt % WS_URL_VARIANTS.length]);
         if (ok) {
-          this.reconnectDelayMs = 1500;
           return; // läuft – die Watchdog übernimmt
         }
       } catch (e: any) {
@@ -372,13 +492,13 @@ export class LiveTimingClient {
             blocked: true,
             detail: 'Feed weist diese Verbindung ab (403)',
           });
-          this.startFallback();
+          this.startBackup('primary');
           return;
         }
         this.setPartial({ connecting: true, status: 'verbinde', detail: msg.slice(0, 80) });
       }
       attempt += 1;
-      await new Promise((r) => setTimeout(r, Math.min(this.reconnectDelayMs * attempt, 8000)));
+      await new Promise((r) => setTimeout(r, retryDelayMs(attempt)));
     }
     if (!this.stopRequested) {
       this.setPartial({
@@ -387,7 +507,7 @@ export class LiveTimingClient {
         status: 'fehler',
         detail: 'Verbindung fehlgeschlagen',
       });
-      this.startFallback();
+      this.startBackup('primary');
     }
   }
 
@@ -408,7 +528,7 @@ export class LiveTimingClient {
             'Access-Control-Request-Headers': 'content-type',
           },
         },
-        15000,
+        6000,
       );
       cookie = stickyFromHeaders(pre.headers);
     } catch {
@@ -429,7 +549,7 @@ export class LiveTimingClient {
         },
         body: '',
       },
-      15000,
+      8000,
     );
     if (!res.ok) {
       if (res.status === 403) throw new Error('HTTP 403 blocked');
@@ -538,6 +658,8 @@ export class LiveTimingClient {
               reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120)));
             } else if (!this.stopRequested) {
               this.setPartial({ status: 'verbinde', connecting: true, detail: 'Verbindung verloren' });
+              // Datenfluss halten, während neu verbunden wird
+              this.startBackup('warm');
               setTimeout(() => {
                 if (!this.stopRequested) void this.connectLoop();
               }, 2000);
@@ -579,6 +701,7 @@ export class LiveTimingClient {
       // Verbindung oft tot, ohne dass onclose ausgelöst wurde.
       if (silentMs > 45000) {
         this.detail = 'keine Daten mehr – verbinde neu';
+        this.startBackup('warm');
         try {
           this.ws?.close();
         } catch {
@@ -588,73 +711,126 @@ export class LiveTimingClient {
     }, 10000);
   }
 
-  /** Ausweichroute: Live-Daten über den eigenen Server beziehen (optional). */
-  private startFallback(): void {
+  /**
+   * Ausweichroute über den Webspace-Spiegel (ki.dronepix.at/F1Pitwall).
+   *
+   * 'warm'    – die Direktverbindung wird gerade aufgebaut; das Backup
+   *             überbrückt nur die Wartezeit (Daten in ~1 s statt in gar
+   *             keinen) und tritt zurück, sobald der F1-Feed selbst liefert.
+   *             Fehler/veraltete Stände werden still ignoriert.
+   * 'primary' – die Direktverbindung ist gescheitert; das Backup ist die
+   *             Datenquelle und meldet Probleme sichtbar.
+   */
+  private startBackup(mode: 'warm' | 'primary'): void {
     if (!this.fallbackUrl || this.stopRequested) return;
+    this.backupMode = mode;
+    if (mode === 'primary') this.mode = 'fallback';
     if (this.fallbackTimer) return;
+
     const poll = async () => {
       if (this.stopRequested || !this.fallbackUrl) return;
+      const warm = this.backupMode === 'warm';
+      let httpOk = false;
+      let snap: any = null;
       try {
         const res = await requestWithTimeout(
           this.fallbackUrl,
-          { headers: { Accept: 'application/json', 'User-Agent': 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)' } },
-          12000,
+          {
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)',
+            },
+          },
+          warm ? 8000 : 12000,
         );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const snap: any = await res.json();
-        this.applyServerSnapshot(snap);
+        httpOk = res.ok;
+        if (res.ok) snap = await res.json();
       } catch (e: any) {
-        this.setPartial({ detail: `Fallback: ${String(e?.message ?? e).slice(0, 60)}` });
+        const text = String(e?.message ?? e).slice(0, 60);
+        if (warm) this.backupDetail = `Backup: ${text}`;
+        else this.setPartial({ detail: `Fallback: ${text}` });
+        return;
+      }
+
+      if (!httpOk) {
+        if (warm) this.backupDetail = 'Backup: keine gültige Antwort';
+        else this.setPartial({ detail: 'Fallback: HTTP-Fehler' });
+        return;
+      }
+      this.applyServerSnapshot(snap, this.backupMode);
+      if (warm) {
+        // Im Warmstart darf ein unbrauchbarer Spiegel den Status der noch
+        // laufenden Direktverhandlung nicht überschreiben – nur Vormerkung.
+        this.backupDetail = `Backup: ${backupFreshness(snap).reason}`;
       }
     };
-    this.mode = 'fallback';
+
     void poll();
-    this.fallbackTimer = setInterval(poll, 3000);
+    this.fallbackTimer = setInterval(poll, BACKUP_POLL_MS);
     this.emit();
   }
 
-  private applyServerSnapshot(snap: any): void {
+  /** Backup-Abfragen beenden und den gemerkten Stand verwerfen. */
+  private stopBackup(): void {
+    if (this.fallbackTimer) clearInterval(this.fallbackTimer);
+    this.fallbackTimer = null;
+    this.backupMode = 'aus';
+    this.backupDetail = '';
+    this.pitwallSnapshot = null;
+    this.serverSnapshot = null;
+  }
+
+  /**
+   * Stand aus der Ausweichroute übernehmen – mit Frischeprüfung.
+   * 'warm': der Direktfeed verhandelt noch, ein unbrauchbarer oder fremder Stand
+   * wird still ignoriert. 'primary': Notbetrieb, Probleme werden angezeigt.
+   */
+  private applyServerSnapshot(
+    snap: any,
+    mode: BackupMode = 'primary',
+    fresh = backupFreshness(snap),
+  ): void {
     if (!isPlainObject(snap)) return;
     // Pitwall-Format erkennen (Backup vom Webspace): drivers/session/mode
     if ('drivers' in snap && 'session' in snap && 'mode' in snap) {
-      // Frischeprüfung: Der Spiegel behält den Stand der letzten Session, wenn
-      // gerade nichts läuft. Alte oder fremde Daten dürfen nicht als „live"
-      // erscheinen – sonst sieht man während Katar den Las-Vegas-Stand.
-      const meeting = String(snap?.session?.meeting ?? '');
-      const lastDataMs = Date.parse(String(snap?.feed?.lastData ?? ''));
-      const dataAgeSec = Number(snap?.stats?.dataAgeSec);
-      const ageMs = Number.isFinite(dataAgeSec)
-        ? dataAgeSec * 1000
-        : Number.isFinite(lastDataMs)
-          ? Date.now() - lastDataMs
-          : null;
-      const wrongSession =
-        !!this.expectedSessionName && !!meeting && meeting !== this.expectedSessionName;
-      const tooOld = ageMs != null && ageMs > BACKUP_MAX_AGE_MS;
-      if (wrongSession || tooOld) {
+      const verdict = backupDecision({
+        mode,
+        directHasData: this.connected && this.messages > 0,
+        httpOk: true,
+        ageMs: fresh.ageMs,
+        wrongSession:
+          !!this.expectedSessionName && !!fresh.meeting && fresh.meeting !== this.expectedSessionName,
+      });
+      if (verdict === 'ignorieren') return;
+      if (verdict === 'unbrauchbar') {
+        // Der Spiegel behält den Stand der letzten Session, wenn gerade nichts
+        // läuft. Alte oder fremde Daten dürfen nicht als „live" erscheinen –
+        // sonst sieht man während Katar den Las-Vegas-Stand.
         this.pitwallSnapshot = null;
         this.serverSnapshot = null;
-        const age = ageMs != null ? `, ${Math.round(ageMs / 60000)} min alt` : '';
-        const expected = wrongSession ? ` – erwartet: ${this.expectedSessionName}` : '';
+        const expected = this.expectedSessionName ? ` – erwartet: ${this.expectedSessionName}` : '';
         this.setPartial({
           connected: false,
           connecting: false,
           status: 'fehler',
           blocked: false,
-          detail: `Backup unbrauchbar: ${meeting || 'unbekannte Session'}${age}${expected}`.slice(0, 140),
+          detail: `Backup unbrauchbar: ${fresh.reason}${expected}`.slice(0, 140),
           mode: 'fallback',
-          lastMessageAt: Number.isFinite(lastDataMs) ? lastDataMs : null,
+          lastMessageAt: Number.isFinite(fresh.lastDataMs) ? fresh.lastDataMs : null,
         });
         return;
       }
+      const warm = mode === 'warm';
       this.pitwallSnapshot = snap;
       this.serverSnapshot = null;
       this.setPartial({
         connected: true,
         connecting: false,
-        status: 'live',
+        status: warm ? 'fallback' : 'live',
         blocked: false,
-        detail: 'Backup: Pitwall-Zustand vom Webspace',
+        detail: warm
+          ? 'Backup überbrückt den Verbindungsaufbau'
+          : 'Backup: Pitwall-Zustand vom Webspace',
         mode: 'fallback',
         lastMessageAt: Date.now(),
       });
@@ -664,7 +840,11 @@ export class LiveTimingClient {
     this.setPartial({
       connected: true,
       connecting: false,
-      status: snap?.connection?.blocked ? 'blockiert' : 'live',
+      status: snap?.connection?.blocked
+        ? 'blockiert'
+        : mode === 'warm'
+          ? 'fallback'
+          : 'live',
       blocked: !!snap?.connection?.blocked,
       detail: snap?.connection?.detail ?? 'Fallback aktiv',
       mode: 'fallback',
@@ -687,6 +867,27 @@ export class LiveTimingClient {
     this.topics[topic] = isPlainObject(payload) || Array.isArray(payload) ? deepMerge(before, payload) : payload;
     this.messages += 1;
     this.lastMessageAt = Date.now();
+    this.noteDirectData(topic);
+  }
+
+  /**
+   * Sobald der offizielle Feed inhaltlich liefert, übernimmt er wieder:
+   * Backup-Abfragen aus, gemerkter Backup-Stand weg. Ohne diesen Schritt blieb
+   * die App für den Rest der Session auf dem Spiegel sitzen, weil die Engine
+   * einen einmal übernommenen Backup-Zustand nicht mehr von sich aus überschreibt.
+   */
+  private noteDirectData(topic: string): void {
+    if (this.backupMode === 'aus' && !this.pitwallSnapshot && !this.serverSnapshot) return;
+    if (!DIRECT_SWITCH_TOPICS.includes(topic)) return;
+    this.stopBackup();
+    this.mode = 'direct';
+    this.setPartial({
+      connected: true,
+      connecting: false,
+      status: 'live',
+      blocked: false,
+      detail: 'Direkt verbunden – Backup beendet',
+    });
   }
 
   private applyPayloadItems(items: any): number {

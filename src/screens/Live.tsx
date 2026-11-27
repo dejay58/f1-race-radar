@@ -32,7 +32,7 @@ import { pitwallEngine } from '../lib/pitwall/engine';
 import { playFlagSound } from '../lib/pitwall/flagSound';
 import { fmtClock } from '../lib/pitwall/format';
 import { cardColumns, cardWidth, contentWidth, orientationOf, sheetSize } from '../lib/pitwall/layout';
-import { fetchTrackWeather } from '../lib/pitwall/meteo';
+import { fetchTrackWeather, loadCachedWeather, saveCachedWeather } from '../lib/pitwall/meteo';
 import { buildSchedule, loadStandings } from '../lib/pitwall/schedule';
 import type { PWeather, PRadio, PitwallState } from '../lib/pitwall/types';
 import type { AppState } from '../state/useAppState';
@@ -86,6 +86,11 @@ export function LiveScreen({ state }: { state: AppState }) {
   });
   const [meteo, setMeteo] = useState<PWeather | null>(null);
   const demoRef = useRef(false);
+  /** War zuletzt der Backup-Spiegel die Quelle? (für den Rückschwenk auf live) */
+  const wasBackupRef = useRef(false);
+  /** Live-Fenster aktiv? – als Ref, damit die Abbau-Logik den aktuellen Wert sieht */
+  const autoWinRef = useRef(state.liveAutoWindow.active);
+  autoWinRef.current = state.liveAutoWindow.active;
   const clockBase = useRef<number | null>(null);
   const clockBaseAt = useRef(0);
 
@@ -112,8 +117,16 @@ export function LiveScreen({ state }: { state: AppState }) {
     const offLive = liveClient.subscribe((snap) => {
       if (demoRef.current) return;
       if (liveClient.pitwallSnapshot) {
+        wasBackupRef.current = true;
         pitwallEngine.ingestSnapshot(liveClient.pitwallSnapshot, 'backup');
         return;
+      }
+      // Rückschwenk auf den offiziellen Feed: den gemerkten Backup-Zustand
+      // freigeben. Ohne das überschrieb der Spiegel die Live-Daten für den Rest
+      // der Session, weil die Engine einen Backup-Stand nicht selbst verwirft.
+      if (wasBackupRef.current) {
+        wasBackupRef.current = false;
+        pitwallEngine.clearSnapshot();
       }
       pitwallEngine.sync(liveClient.topics, {
         connected: snap.connection.connected,
@@ -128,6 +141,25 @@ export function LiveScreen({ state }: { state: AppState }) {
       offEngine();
       offLive();
     };
+  }, []);
+
+  /*
+   * Offener Live-Tab = Daten holen. Vorher begann die Verbindung erst im
+   * automatischen Fenster (20 min vor Sessionbeginn) – wer früher hineinsah,
+   * blickte auf eine leere Tabelle und wartete. Beim Verlassen wird nur
+   * getrennt, wenn kein Session-Fenster läuft (dann würde die App-Logik selbst
+   * weiterlaufen lassen).
+   */
+  useEffect(() => {
+    liveClient.keepAlive = true;
+    if (!demoRef.current && !liveClient.connected && !liveClient.connecting) {
+      state.setLiveConnected(true);
+    }
+    return () => {
+      liveClient.keepAlive = false;
+      if (!autoWinRef.current) state.setLiveConnected(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /* 1-Hz-Tick für Countdown, Sessions-Uhr und Daten-Alter */
@@ -171,9 +203,17 @@ export function LiveScreen({ state }: { state: AppState }) {
       if (meteoTargetRef.current !== target.uid) {
         meteoTargetRef.current = target.uid;
         setMeteo(null);
+        // Letzter Stand dieser Session aus dem Gerätespeicher: die Kachel ist
+        // sofort gefüllt, der Netzabruf überschreibt sie still.
+        void loadCachedWeather(target.uid).then((w) => {
+          if (alive && w) setMeteo((prev) => prev ?? w);
+        });
       }
       void fetchTrackWeather(target.lat as number, target.lon as number).then((w) => {
-        if (alive && w) setMeteo(w);
+        if (alive && w) {
+          setMeteo(w);
+          void saveCachedWeather(target.uid, w);
+        }
       });
     };
     load();
@@ -305,7 +345,15 @@ export function LiveScreen({ state }: { state: AppState }) {
         key="weather"
         id="weather"
         title="Wetter"
-        sub={view.weather ? (view.weather.source === 'f1' ? 'F1 offiziell' : 'Open-Meteo · bis F1 sendet') : ''}
+        sub={
+          view.weather
+            ? view.mode === 'backup'
+              ? 'über Backup-Spiegel'
+              : view.weather.source === 'f1'
+                ? 'F1 offiziell'
+                : 'Open-Meteo · bis F1 sendet'
+            : ''
+        }
         sortMode={sortMode}
         onUp={() => move('weather', -1)}
         onDown={() => move('weather', 1)}

@@ -1077,6 +1077,173 @@ test('app.json erlaubt Hoch- und Querformat (iOS dreht mit)', () => {
   assert.strictEqual(cfg.expo.ios.supportsTablet, true);
 });
 
+/* ---------------- 20. Starttempo: Kalender, Verbindungsaufbau, Backup-Warmstart ---------------- */
+console.log('\n=== 20. Starttempo: warum die Live-Daten jetzt früher da sind ===');
+
+test('seasonsToLoad: nur laufende + nächste Saison (nie drei hintereinander)', () => {
+  assert.deepStrictEqual(cal.seasonsToLoad(Date.parse('2026-11-27T12:00:00Z')), [2026, 2027]);
+  assert.deepStrictEqual(cal.seasonsToLoad(Date.parse('2026-06-15T12:00:00Z')), [2026]);
+  assert.deepStrictEqual(cal.seasonsToLoad(Date.parse('2027-01-05T12:00:00Z')), [2027]);
+  assert.deepStrictEqual(cal.seasonsToLoad(Date.parse('2026-01-01T00:00:00Z')), [2026]);
+  assert.ok(cal.seasonsToLoad(Date.parse('2026-12-31T23:00:00Z')).every((s) => s >= 2026));
+});
+
+test('classifySeasonAnswer: HTTP 200 ohne Rennen = „leer", kein Fehler', () => {
+  assert.strictEqual(cal.classifySeasonAnswer(true, []), 'leer');
+  assert.strictEqual(cal.classifySeasonAnswer(true, [{ round: '1' }]), 'ok');
+  assert.strictEqual(cal.classifySeasonAnswer(false, []), 'fehler');
+  assert.strictEqual(cal.classifySeasonAnswer(true, undefined), 'fehler');
+  assert.strictEqual(cal.classifySeasonAnswer(true, 'Races'), 'fehler');
+});
+
+test('Kalender-Quellen: ergast.com ist raus (tot), Zeitgrenzen kurz', () => {
+  assert.strictEqual(cal.CALENDAR_URLS.length, 2);
+  assert.ok(cal.CALENDAR_URLS[0].url.includes('api.jolpi.ca'), 'Direktzugriff hat Vorrang');
+  assert.ok(!cal.CALENDAR_URLS.some((e) => e.url.includes('ergast.com')), 'ergast.com lieferte nur 404');
+  assert.ok(cal.CALENDAR_URLS.every((e) => e.timeoutMs <= 10000), 'keine 12-s-Warteschleifen mehr');
+});
+
+asyncTest('loadCalendar: parallel, leere Zukunftssaison kostet keine Spiegel-Umläufe', async () => {
+  const t0 = Date.now();
+  const payload = await cal.loadCalendar();
+  const dt = Date.now() - t0;
+  assert.ok(payload.weekends.length >= 22, `Wochenenden: ${payload.weekends.length}`);
+  assert.ok(payload.seasons.includes(new Date().getUTCFullYear()), 'laufende Saison geladen');
+  assert.ok(
+    !payload.errors.some((e) => /Saison (2027|2028)/.test(e)),
+    `leere Zukunftssaison als Fehler gewertet: ${payload.errors.join(' | ')}`,
+  );
+  assert.ok(dt < 5000, `Kalenderladen dauerte ${dt} ms – Ziel unter 5000 ms`);
+  console.log(`      (gemessen ${dt} ms für Saison ${payload.seasons.join('+')}, ${payload.weekends.length} Wochenenden)`);
+});
+
+test('retryDelayMs + Versuchszahl: ~6 s statt ~31 s bis zur Ausweichroute', () => {
+  assert.strictEqual(lt.MAX_CONNECT_ATTEMPTS, 4);
+  assert.deepStrictEqual([1, 2, 3, 4].map((a) => lt.retryDelayMs(a)), [600, 1200, 1800, 2400]);
+  assert.strictEqual(lt.retryDelayMs(99), 2400, 'Deckel bei 2,4 s');
+  assert.strictEqual(lt.retryDelayMs(0), 600, 'kein 0-ms-Kreis');
+  const total = [1, 2, 3, 4].reduce((a, i) => a + lt.retryDelayMs(i), 0);
+  assert.ok(total <= 6000, `Summe der Wartezeiten ${total} ms`);
+});
+
+test('shouldFlush: höchstens 5 UI-Updates pro Sekunde, Nachlieferung garantiert', () => {
+  assert.strictEqual(lt.EMIT_MIN_INTERVAL_MS, 200);
+  assert.strictEqual(lt.shouldFlush(null, 1000), true, 'erster Stand sofort');
+  assert.strictEqual(lt.shouldFlush(1000, 1100), false, 'nach 100 ms bündeln');
+  assert.strictEqual(lt.shouldFlush(1000, 1200), true, 'nach 200 ms zeichnen');
+  assert.strictEqual(lt.shouldFlush(1000, 1200, 500), false, 'eigene Grenze wird respektiert');
+});
+
+test('backupFreshness: dataAgeSec gewinnt, sonst feed.lastData', () => {
+  const now = Date.parse('2026-11-27T12:00:00Z');
+  const a = lt.backupFreshness(
+    { session: { meeting: 'Qatar Grand Prix' }, stats: { dataAgeSec: 60 }, feed: { lastData: '2026-11-27T10:00:00Z' } },
+    now,
+  );
+  assert.strictEqual(a.ageMs, 60000);
+  assert.strictEqual(a.meeting, 'Qatar Grand Prix');
+  const b = lt.backupFreshness({ feed: { lastData: '2026-11-27T11:55:00Z' } }, now);
+  assert.strictEqual(b.ageMs, 300000, 'Alter aus feed.lastData gerechnet');
+  const c = lt.backupFreshness({}, now);
+  assert.strictEqual(c.ageMs, null);
+  assert.ok(/unbekannte Session/.test(c.reason), c.reason);
+});
+
+test('backupDecision: Warmstart bleibt still, Notbetrieb meldet', () => {
+  const base = { directHasData: false, httpOk: true, ageMs: 1000, wrongSession: false };
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'warm' }), 'uebernehmen');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'primary' }), 'uebernehmen');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'aus' }), 'ignorieren');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'warm', httpOk: false }), 'ignorieren');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'primary', httpOk: false }), 'unbrauchbar');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'warm', wrongSession: true }), 'ignorieren');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'primary', wrongSession: true }), 'unbrauchbar');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'warm', ageMs: 6 * 3600 * 1000 }), 'ignorieren');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'primary', ageMs: 6 * 3600 * 1000 }), 'unbrauchbar');
+  assert.strictEqual(lt.backupDecision({ ...base, mode: 'primary', directHasData: true }), 'ignorieren', 'Direktfeed gewinnt immer');
+});
+
+test('Warmstart: frischer Spiegel füllt die Tabelle, behauptet aber kein „live"', () => {
+  const c = new lt.LiveTimingClient();
+  c.expectedSessionName = 'Qatar Grand Prix';
+  c.status = 'verbinde';
+  c.applyServerSnapshot(snapOf({ stats: { dataAgeSec: 0 } }), 'warm');
+  assert.ok(c.pitwallSnapshot, 'Backup-Stand hätte übernommen werden müssen');
+  assert.strictEqual(c.status, 'fallback');
+  assert.strictEqual(c.connected, true);
+  assert.ok(/überbrückt/.test(c.detail), c.detail);
+});
+
+test('Warmstart: alter Spiegel ändert nichts am Verbindungsstatus', () => {
+  const c = new lt.LiveTimingClient();
+  c.expectedSessionName = 'Qatar Grand Prix';
+  c.status = 'verbinde';
+  c.connecting = true;
+  c.applyServerSnapshot(snapOf({ stats: { dataAgeSec: 6 * 3600 } }), 'warm');
+  assert.strictEqual(c.pitwallSnapshot, null);
+  assert.strictEqual(c.status, 'verbinde', 'kein „Fehler", während der Direktfeed noch verhandelt');
+  assert.strictEqual(c.connecting, true);
+});
+
+test('Notbetrieb: alter Spiegel wird sichtbar abgelehnt', () => {
+  const c = new lt.LiveTimingClient();
+  c.applyServerSnapshot(snapOf({ stats: { dataAgeSec: 6 * 3600 } }), 'primary');
+  assert.strictEqual(c.pitwallSnapshot, null);
+  assert.strictEqual(c.status, 'fehler');
+  assert.ok(/unbrauchbar/.test(c.detail), c.detail);
+});
+
+test('Sobald der Direktfeed liefert, tritt das Backup zurück', () => {
+  const c = new lt.LiveTimingClient();
+  c.applyServerSnapshot(snapOf({ stats: { dataAgeSec: 0 } }), 'warm');
+  assert.ok(c.pitwallSnapshot);
+  c.apply('DriverList', { '44': { Tla: 'HAM' } });
+  assert.strictEqual(c.pitwallSnapshot, null, 'Backup-Stand verworfen');
+  assert.strictEqual(c.mode, 'direct');
+  assert.strictEqual(c.status, 'live');
+  assert.strictEqual(c.backupMode, 'aus');
+});
+
+test('Nebensächliche Topics lösen den Rückschwenk nicht aus', () => {
+  const c = new lt.LiveTimingClient();
+  c.applyServerSnapshot(snapOf({ stats: { dataAgeSec: 0 } }), 'warm');
+  c.apply('Heartbeat', { Utc: '2026-11-27T12:00:00Z' });
+  assert.ok(c.pitwallSnapshot, 'Heartbeat ist kein Beweis für Live-Daten');
+  assert.strictEqual(c.mode, 'fallback');
+});
+
+test('Engine: nach clearSnapshot übernimmt der Live-Strom wieder', () => {
+  const e = new PitwallEngine();
+  e.ingestSnapshot(snapOf({ stats: { dataAgeSec: 0 } }), 'backup');
+  assert.strictEqual(e.state().mode, 'backup');
+  e.sync(topics, { connected: true, status: 'live', mode: 'direct', lastMessageAt: Date.now(), detail: '', error: '' });
+  assert.strictEqual(e.state().mode, 'backup', 'solange der Backup-Stand steht, hat er Vorrang');
+  e.clearSnapshot();
+  e.sync(topics, { connected: true, status: 'live', mode: 'direct', lastMessageAt: Date.now(), detail: '', error: '' });
+  assert.strictEqual(e.state().mode, 'live', 'Rückschwenk auf den offiziellen Feed');
+  assert.ok(e.state().drivers.length > 0, 'Fahrer kommen wieder aus dem Direktfeed');
+});
+
+asyncTest('Wetter-Cache: letzter Stand der Session kommt sofort aus dem Gerät', async () => {
+  const w = meteo.mapOpenMeteo({
+    current: {
+      temperature_2m: 25.4,
+      relative_humidity_2m: 60,
+      surface_pressure: 1012.5,
+      wind_speed_10m: 9.2,
+      wind_direction_10m: 150,
+      precipitation: 0,
+    },
+  });
+  assert.ok(w, 'mapOpenMeteo lieferte nichts');
+  await meteo.saveCachedWeather('2026-22-qualifying', w);
+  const back = await meteo.loadCachedWeather('2026-22-qualifying');
+  assert.ok(back, 'Cache lieferte nichts');
+  assert.strictEqual(back.air, w.air);
+  assert.strictEqual(back.source, 'meteo');
+  assert.strictEqual(await meteo.loadCachedWeather('2026-23-race'), null, 'andere Session darf nichts erben');
+});
+
 /* ---------------- Auswertung: wartet auf ALLE async-Prüfungen ---------------- */
 Promise.all(pending).then(() => {
   console.log('\n==============================================');

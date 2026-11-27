@@ -20,16 +20,44 @@ import type { ErgastRace, RaceWeekend, Session, SessionType } from './types';
  * Reihenfolge = Priorität:
  *  1. öffentliche API direkt vom iPhone (kein Server dazwischen)
  *  2. dieselben Daten über den Webspace gespiegelt (falls die API die App abweist)
- *  3. alte Ergast-Adresse als letzte Reserve
+ *
+ * Die alte Ergast-Adresse (ergast.com) ist abgeschaltet und liefert für jede
+ * Saison HTTP 404 – sie kostete pro Saison einen zusätzlichen Umlauf und ist
+ * deshalb entfernt (gemessen 27.11.2026: 404 in ~70 ms, aber niemals Daten).
  *
  * Wichtig: Die API blockt Anfragen ohne ordentlichen User-Agent mit HTTP 403.
  * Deshalb wird er ausdrücklich gesetzt.
  */
-const CALENDAR_URLS = [
-  'https://api.jolpi.ca/ergast/f1/{season}.json',
-  'https://radarf1.dronepix.at/kalender.php?season={season}',
-  'https://ergast.com/api/f1/{season}.json',
+export const CALENDAR_URLS: Array<{ url: string; timeoutMs: number }> = [
+  { url: 'https://api.jolpi.ca/ergast/f1/{season}.json', timeoutMs: 8_000 },
+  { url: 'https://radarf1.dronepix.at/kalender.php?season={season}', timeoutMs: 10_000 },
 ];
+
+/**
+ * Welche Saisons überhaupt geladen werden: das laufende Jahr und – sobald der
+ * Jahreswechsel in Reichweite kommt (60 Tage) – das nächste. Eine Saison zwei
+ * Jahre im Voraus hat nie Daten und kostete bisher ~1,3 s pro Start.
+ */
+export function seasonsToLoad(nowUtcMs: number): number[] {
+  const current = new Date(nowUtcMs).getUTCFullYear();
+  const lookahead = new Date(nowUtcMs + 60 * 24 * 3600 * 1000).getUTCFullYear();
+  return Array.from(new Set([current, lookahead])).filter((s) => s >= 2026);
+}
+
+/**
+ * Antwort einer Kalender-Quelle bewerten.
+ *  'ok'     – Rennen gefunden
+ *  'leer'   – die Quelle hat sauber geantwortet, die Saison ist aber noch nicht
+ *             veröffentlicht (HTTP 2xx, 0 Rennen). Das ist KEIN Fehler: die
+ *             Spiegel abzuklappern würde nur Sekunden kosten (gemessen: der
+ *             Webspace antwortet für 2027/2028 mit HTTP 502 nach ~0,75 s).
+ *  'fehler' – HTTP-Fehler, Timeout oder unlesbare Antwort → nächste Quelle.
+ */
+export function classifySeasonAnswer(httpOk: boolean, races: unknown): 'ok' | 'leer' | 'fehler' {
+  if (!httpOk) return 'fehler';
+  if (!Array.isArray(races)) return 'fehler';
+  return races.length > 0 ? 'ok' : 'leer';
+}
 
 const APP_USER_AGENT = 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)';
 
@@ -125,24 +153,36 @@ function raceToWeekend(race: ErgastRace, source: string): RaceWeekend | null {
   };
 }
 
-export async function fetchSeason(season: number, timeoutMs = 12000): Promise<{ races: ErgastRace[]; source: string }> {
+export interface SeasonResult {
+  races: ErgastRace[];
+  source: string;
+  /** true, wenn die Saison (noch) keine Rennen enthält – kein Fehler. */
+  empty: boolean;
+}
+
+export async function fetchSeason(season: number, timeoutMs = 8000): Promise<SeasonResult> {
   let lastError = '';
-  for (const tpl of CALENDAR_URLS) {
-    const url = tpl.replace('{season}', String(season));
+  for (const entry of CALENDAR_URLS) {
+    const url = entry.url.replace('{season}', String(season));
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, entry.timeoutMs));
     try {
       const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
-    });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json: any = await res.json();
-      const races: ErgastRace[] = json?.MRData?.RaceTable?.Races ?? [];
-      if (Array.isArray(races) && races.length > 0) {
-        return { races, source: `${new URL(url).hostname}:${season}` };
+        signal: controller.signal,
+        headers: { Accept: 'application/json', 'User-Agent': APP_USER_AGENT },
+      });
+      const json: any = res.ok ? await res.json().catch(() => null) : null;
+      const races: unknown = json?.MRData?.RaceTable?.Races;
+      const verdict = classifySeasonAnswer(res.ok, races);
+      if (verdict === 'ok') {
+        return { races: races as ErgastRace[], source: `${new URL(url).hostname}:${season}`, empty: false };
       }
-      lastError = `${url}: keine Rennen`;
+      if (verdict === 'leer') {
+        // Quelle lebt, Saison ist noch nicht veröffentlicht – keine weiteren
+        // Umläufe, das kostet sonst pro Start über eine Sekunde.
+        return { races: [], source: `${new URL(url).hostname}:${season}`, empty: true };
+      }
+      lastError = `${url}: HTTP ${res.status}`;
     } catch (e: any) {
       lastError = `${url}: ${e?.message ?? e}`;
     } finally {
@@ -153,27 +193,37 @@ export async function fetchSeason(season: number, timeoutMs = 12000): Promise<{ 
 }
 
 /**
- * Lädt die aktuelle und die nächste Saison (die API liefert für eine Saison,
- * die noch nicht begonnen hat, einfach keine Daten – das ist kein Fehler).
+ * Lädt die aktuelle und – kurz vor Jahreswechsel – die nächste Saison.
+ * Beide Anfragen laufen parallel: nacheinander kostete jede leere Zukunftssaison
+ * messbar Zeit, und genau die blockierte den Start der Live-Verbindung.
  */
 export async function loadCalendar(nowUtcMs: number = Date.now()): Promise<CalendarPayload> {
-  const year = new Date(nowUtcMs + 60 * 24 * 3600 * 1000).getUTCFullYear(); // ~Nov/Dez: nächstes Jahr mitnehmen
-  const seasons = Array.from(new Set([year - 1, year, year + 1])).filter((s) => s >= 2026);
+  const seasons = seasonsToLoad(nowUtcMs);
   const weekends: RaceWeekend[] = [];
   const sources: string[] = [];
   const errors: string[] = [];
 
-  for (const season of seasons) {
-    try {
-      const { races, source } = await fetchSeason(season);
-      for (const race of races) {
-        const weekend = raceToWeekend(race, source);
-        if (weekend) weekends.push(weekend);
+  const results = await Promise.all(
+    seasons.map(async (season) => {
+      try {
+        return { season, result: await fetchSeason(season) };
+      } catch (e: any) {
+        return { season, error: String(e?.message ?? e) };
       }
-      sources.push(source);
-    } catch (e: any) {
-      errors.push(`Saison ${season}: ${e?.message ?? e}`);
+    }),
+  );
+
+  for (const entry of results) {
+    if (entry.error !== undefined) {
+      errors.push(`Saison ${entry.season}: ${entry.error}`);
+      continue;
     }
+    const { races, source, empty } = entry.result as SeasonResult;
+    for (const race of races) {
+      const weekend = raceToWeekend(race, source);
+      if (weekend) weekends.push(weekend);
+    }
+    if (!empty) sources.push(source);
   }
 
   weekends.sort((a, b) => a.raceStartUtc - b.raceStartUtc);

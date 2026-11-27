@@ -106,36 +106,51 @@ export function useAppState(): AppState {
           setError(
             `Kalender nicht erreichbar – gespeicherter Stand vom ${fmtFull(cached.fetchedAtUtc)} (Wiener Zeit)`,
           );
-          await syncRemindersNow(cached, settingsRef.current);
+          setLoading(false);
+          setReady(true);
+          void syncRemindersNow(cached, settingsRef.current);
           return;
         }
         setError(fresh.errors.join(' | '));
+        setLoading(false);
+        setReady(true);
         return;
       }
 
-      // TV-Programm einarbeiten (optional – Fehler sind hier unkritisch)
-      try {
-        const feed = await fetchTvFeed(TV_URL);
-        const confirmed = applyTvToCalendar(fresh, feed);
-        setTvInfo({
-          confirmed,
-          listings: feed.listings.length,
-          fetchedAt: feed.generatedAtUtc,
-          error: null,
-        });
-      } catch (e: any) {
-        setTvInfo((prev) => ({
-          ...prev,
-          error: `TV-Programm nicht abrufbar (${String(e?.message ?? e).slice(0, 40)})`,
-        }));
-      }
-
+      // SOFORT sichtbar: Der Kalender steht, damit das Live-Fenster öffnen und
+      // die Verbindung zum F1-Feed starten kann. TV-Programm und Erinnerungen
+      // laufen im Hintergrund nach – sie blockierten vorher den Start und der
+      // Live-Tab blieb mehrere Sekunden leer.
       setPayload(fresh);
-      await storage.saveCalendar(fresh);
-      await syncRemindersNow(fresh, settingsRef.current);
+      setLoading(false);
+      setReady(true);
+      void storage.saveCalendar(fresh).catch(() => undefined);
+      void syncRemindersNow(fresh, settingsRef.current);
+
+      // TV-Programm einarbeiten (optional – Fehler sind hier unkritisch).
+      // applyTvToCalendar schreibt in den Kalender hinein, deshalb wird der
+      // Zustand danach einmal neu angestoßen.
+      void (async () => {
+        try {
+          const feed = await fetchTvFeed(TV_URL);
+          const confirmed = applyTvToCalendar(fresh, feed);
+          setTvInfo({
+            confirmed,
+            listings: feed.listings.length,
+            fetchedAt: feed.generatedAtUtc,
+            error: null,
+          });
+          setPayload({ ...fresh });
+          void storage.saveCalendar(fresh).catch(() => undefined);
+        } catch (e: any) {
+          setTvInfo((prev) => ({
+            ...prev,
+            error: `TV-Programm nicht abrufbar (${String(e?.message ?? e).slice(0, 40)})`,
+          }));
+        }
+      })();
     } catch (e: any) {
       setError(String(e?.message ?? e));
-    } finally {
       setLoading(false);
       setReady(true);
     }
@@ -202,7 +217,13 @@ export function useAppState(): AppState {
     liveClient.expectedSessionName = liveAutoWindow.session?.raceName ?? null;
     if (settings.liveAutoConnect && liveAutoWindow.active && live.connection.status === 'aus') {
       void liveClient.start('automatisch');
-    } else if (!liveAutoWindow.active && live.connection.status !== 'aus' && live.connection.mode === 'direct') {
+    } else if (
+      !liveAutoWindow.active &&
+      live.connection.status !== 'aus' &&
+      live.connection.mode === 'direct' &&
+      // Der Live-Tab ist offen: nicht mitten beim Zuschauen trennen
+      !liveClient.keepAlive
+    ) {
       liveClient.stop('Fenster beendet');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

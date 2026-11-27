@@ -9,11 +9,18 @@
  * Sonst wären die Werte beim Quellenwechsel nicht vergleichbar.
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 import type { PWeather } from './types';
 
 const UA = 'F1RaceRadar/1.0 (iPhone; iOS; de-AT)';
-/** Harte Zeitgrenze – sonst hängt der Pull-to-refresh-Kreis an einem toten Host. */
-const TIMEOUT_MS = 10_000;
+/**
+ * Harte Zeitgrenze – sonst hängt der Pull-to-refresh-Kreis an einem toten Host.
+ * Open-Meteo antwortet üblicherweise in 50–100 ms; 8 s sind schon großzügig.
+ */
+const TIMEOUT_MS = 8_000;
+/** Letzter Wetterstand pro Session – die Kachel zeigt ihn sofort beim Öffnen. */
+const METEO_CACHE_KEY = 'pitwallMeteoV1';
 
 export const OPEN_METEO_CURRENT =
   'temperature_2m,relative_humidity_2m,surface_pressure,pressure_msl,wind_speed_10m,wind_direction_10m,precipitation';
@@ -60,5 +67,35 @@ export async function fetchTrackWeather(lat: number, lon: number): Promise<PWeat
     return null;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Letzten Wetterstand einer Session aus dem Gerätespeicher holen. Damit ist die
+ * Kachel beim Öffnen sofort gefüllt (Werte von vor ein paar Minuten) und der
+ * frische Netzabruf überschreibt sie still – statt erst nach dem Kalender, dem
+ * TV-Programm und den Erinnerungen zu erscheinen.
+ */
+export async function loadCachedWeather(uid: string): Promise<PWeather | null> {
+  try {
+    const raw = await AsyncStorage.getItem(METEO_CACHE_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (saved?.uid !== uid) return null;
+    const w = saved.weather;
+    return w && typeof w.air === 'number' ? (w as PWeather) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedWeather(uid: string, weather: PWeather): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      METEO_CACHE_KEY,
+      JSON.stringify({ uid, t: Date.now(), weather: { ...weather, source: 'meteo' } }),
+    );
+  } catch {
+    /* Speicher voll o. ä. – unkritisch */
   }
 }

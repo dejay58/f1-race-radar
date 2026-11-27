@@ -129,13 +129,28 @@ export async function loadStandings(
 
   search: for (const s of seasons) {
     for (const url of STANDINGS_SOURCES) {
-      const drivers = parseStandings(await getJson(url(s, 'driverStandings')), 'StandingsLists', 'DriverStandings');
+      // Fahrer UND Teams gleichzeitig holen (früher nacheinander = doppelte
+      // Wartezeit), aber aus derselben Quelle – beide Spalten sollen denselben
+      // Rundenstand zeigen.
+      const [driverJson, teamJson] = await Promise.all([
+        getJson(url(s, 'driverStandings')),
+        getJson(url(s, 'constructorStandings')),
+      ]);
+      const drivers = parseStandings(driverJson, 'StandingsLists', 'DriverStandings');
       if (!drivers.length) continue;
       wm = drivers;
-      // Teams aus derselben Quelle; falls die leer bleibt, die anderen Quellen probieren
-      for (const teamUrl of STANDINGS_SOURCES) {
+      wmTeams = parseStandings(teamJson, 'StandingsLists', 'ConstructorStandings');
+      break search;
+    }
+  }
+
+  // Sonderfall: Fahrer standen da, die Team-Tabelle nicht – dann nur die Teams
+  // aus den übrigen Quellen nachholen (die Fahrer bleiben aus der ersten Quelle).
+  if (wm.length && !wmTeams.length) {
+    for (const s of seasons) {
+      for (const url of STANDINGS_SOURCES) {
         const teams = parseStandings(
-          await getJson(teamUrl(s, 'constructorStandings')),
+          await getJson(url(s, 'constructorStandings')),
           'StandingsLists',
           'ConstructorStandings',
         );
@@ -144,7 +159,7 @@ export async function loadStandings(
           break;
         }
       }
-      break search;
+      if (wmTeams.length) break;
     }
   }
 
