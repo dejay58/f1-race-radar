@@ -1,6 +1,6 @@
 # F1 Race Radar – Anleitung für TestFlight (iPhone)
 
-Stand: 25.11.2026 · App-Version 1.0.0 · Expo SDK 58 · geprüft mit 33 automatischen Tests
+Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 12** · Expo SDK 58 · geprüft mit **123 automatischen Tests**
 
 ---
 
@@ -8,11 +8,26 @@ Stand: 25.11.2026 · App-Version 1.0.0 · Expo SDK 58 · geprüft mit 33 automat
 
 | Bereich | Funktion |
 |---|---|
-| **Übersicht** | Countdown zur nächsten Session, kommende Rennwochenenden, Sender (ORF 1 / ServusTV) |
+| **Übersicht** | Countdown zur nächsten Session, kommende Rennwochenenden, Sender (ORF 1 / ServusTV), WM-Stand |
 | **Termine** | Alle Sessions der Saison (Trainings, Qualifying, Sprint, Rennen) mit Suche und Filter |
-| **Erinnerungen** | Lokale iOS-Mitteilungen: Rennen −30 min, Qualifying −10 min, Sprint −15 min. Trainings nur in der Liste |
-| **Live-Timing** | Direkte Verbindung vom iPhone zum offiziellen F1-Feed: Positionen 1–22, Abstände, Sektoren, Reifen, Rennleitung, Team-Funk |
-| **Einstellungen** | Vorlaufzeiten, Senderfilter, Testmitteilung, Status |
+| **Live** | Pitwall wie im Web: Timing-Tower (Positionen 1–22, Lücke, Intervall, Sektorzeiten mit Mini-Balken, Reifen, Status), Streckenkarte mit GPS, Wetter, Race Control, Team-Funk mit Audio, Strategie, Tempo, Verlauf, WM, Countdown. Kacheln lassen sich sortieren, Demo-Modus zum Ausprobieren |
+| **Erinnerungen** | Lokale iOS-Mitteilungen: Rennen −30 min, Qualifying −10 min, Sprint −15 min, **Trainings −10 min (eigenes einstellbares Feld, 0 = aus)**; einzelne Trainings per Glocke aktivierbar |
+| **Ton** | 7 Erinnerungstöne mit Vorschau: Systemton, Ping, Boxentafel, Glockenspiel, Start-Horn, Motorengeräusch, **Vorbeifahrt/Doppler (Standard)** |
+| **Einstellungen** | Vorlaufzeiten, Senderfilter, Testmitteilung, Status, „Eingeplant im Gerät" |
+
+### Neu ab Build 12: Querformat im Live-Tab
+
+Das iPhone darf jetzt gedreht werden (`app.json` → `orientation: default`). Im Live-Tab bringt das:
+
+- **ganze Timing-Tabelle ohne horizontales Wischen** (alle Spalten auf einmal),
+- Schrift 11,5 → 13,5 pt und Zeilen 40 → 46 pt,
+- **Kacheln 2-spaltig** nebeneinander (auf dem iPad 3-spaltig, dort zusätzlich die Geschwindigkeitsfallen FL/I1/I2/ST als Spalten),
+- Flagge als Pille in der Kopfzeile statt als Banner (spart Höhe),
+- Chip **„Timing groß"**: blendet die Kacheln aus, damit nur die Tabelle zählt (im Hochformat zusätzlich größere Schrift),
+- Fahrer-Modal zentriert statt bildschirmbreit.
+
+Faustregel: **Hochformat zeigt mehr Positionen** (~13 Zeilen), **Querformat zeigt mehr Details pro Fahrer**.
+Die übrigen Tabs bekommen im Querformat eine Lesebreite von 760 pt, damit die Zeilen nicht zu lang werden.
 
 **Die App braucht Ihren Server zu Hause NICHT.** Sie holt
 - den Kalender direkt von der öffentlichen API `api.jolpi.ca`,
@@ -48,8 +63,14 @@ npx eas submit --platform ios --latest
 Was dabei passiert und was Sie beantworten:
 
 - `npx eas login` fragt E-Mail und Passwort Ihres **Expo**-Kontos.
-- Der erste Build fragt, ob Zertifikat und Provisioning-Profil automatisch erstellt werden sollen → **Yes**.
-  Es erscheint einmalig ein Fenster/eine Eingabe für Ihre **Apple-ID** (inkl. 2-Faktor-Code vom iPhone).
+- **Signatur:** `eas.json` steht auf `credentialsSource: local`, d. h. der Build erwartet die Dateien
+  `credentials.json`, `credentials/dist.p12` und `credentials/dist.mobileprovision`. Die sind
+  **absichtlich nicht im Zip** (privater Schlüssel gehört nicht in ein öffentliches Archiv) –
+  sie kommen separat vom Betreiber (FTP-Ordner `/signatur`, Passwort `***Passwort-entfernt***`).
+  ⚠ `credentialsSource: local` einfach zu entfernen ist **keine** gute Idee: EAS würde dann ein
+  neues Vertriebszertifikat anlegen, und im Team `***Team-Kennung-entfernt***` ist die Obergrenze (3) erreicht –
+  ein viertes Zertifikat verdrängt ein bestehendes und macht andere Builds unsignierbar.
+  Beide Apps (F1 Radar und electrified) teilen sich deshalb **ein** Zertifikat.
 - Der Bau läuft in der Expo-Cloud auf einem Apple-Rechner (ca. 20–40 Minuten).
   Fortschritt: https://expo.dev/accounts/IHR-KONTONAME/builds
 - `eas submit` lädt das Ergebnis in Ihre App Store Connect. Beim ersten Mal wird gefragt, ob die App dort angelegt werden soll → **Yes**.
@@ -103,17 +124,22 @@ Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone 
 | „Keine Mitteilungen" | iPhone: Einstellungen → Mitteilungen → F1 Radar → erlauben. In der App: *Mehr → Testmitteilung senden* |
 | Live-Timing zeigt „blockiert" | Das Netz weist die direkte Verbindung ab (z. B. Firmennetz). Die App wechselt automatisch auf die Ausweichroute über Ihren Webspace; abschaltbar unter *Mehr* |
 | Live-Timing leer außerhalb einer Session | Normal – der Feed sendet nur während Sessions. Zum Ansehen der Tabelle: *Live → Demo ansehen* |
-| Build-Fehler „credentials" | `npx eas credentials` ausführen und Zertifikate neu erzeugen lassen |
+| App dreht nicht ins Querformat | Querformat gibt es erst ab **Build 12** (Info.plist wird beim Bauen geschrieben). In TestFlight prüfen, ob „1.0.0 (12)" installiert ist |
+| Build-Fehler „credentials" | Signaturdateien fehlen (siehe Weg A) – `credentials.json` + `credentials/` vom Betreiber holen. **Nicht** einfach `credentialsSource: local` entfernen (Zertifikats-Limit im Team!) |
+| Build-Fehler „Signing certificate … is not valid for code signing" | Das Zertifikat wurde im Apple-Konto widerrufen. Prüfung/Neuausstellung: `python3 /home/user/asc_cert_check.py --fix` (liegt beim Betreiber, nicht im Zip); danach neu bauen |
 | Uhrzeit stimmt nicht | Die App rechnet fest in Wiener Zeit (inkl. Sommer-/Winterzeit), unabhängig von der iPhone-Zeitzone |
 
 ---
 
 ## 8. Was im Hintergrund läuft
 
-- **Kalender:** `api.jolpi.ca` (öffentlich, kein Schlüssel nötig). Zweite Quelle: `radarf1.dronepix.at/kalender.php`.
+- **Kalender:** `api.jolpi.ca` (öffentlich, kein Schlüssel nötig). Zweite Quelle: `radarf1.dronepix.at/kalender.php?season=2026`.
+- **WM-Stand:** `api.jolpi.ca` bzw. Spiegel `radarf1.dronepix.at/kalender.php?standings=driverStandings|constructorStandings` (30 min Zwischenspeicher). Jahreswechsel wird automatisch erkannt, Pull-to-refresh im Live-Tab.
+- **Streckenwetter:** offizieller F1-Feed, sobald eine Session läuft; bis dahin Open-Meteo als Ausweichquelle (mit Quellen-Kennzeichnung, Stationsdruck).
+- **Pitwall-Ausweichroute:** `ki.dronepix.at/F1Pitwall/api/state` – nur wenn die direkte Verbindung scheitert **und** der Stand höchstens 2 Stunden alt ist.
 - **TV-Programm:** `radarf1.dronepix.at/epg.php` – liest tvheute.at (ORF 1, ServusTV), 8 Tage im Voraus, 12 h Zwischenspeicher.
 - **Live-Timing:** `livetiming.formula1.com` (SignalR Core), direkt vom iPhone. Ausweichroute: `radarf1.dronepix.at/api/live` (Ihr Windows-Server), nur falls die direkte Verbindung scheitert.
 - **Erinnerungen:** ausschließlich lokale iOS-Mitteilungen – funktionieren auch ohne Netz und im Flugmodus.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (33 Prüfungen, davon 4 mit echten Netzdaten).
+Tests: `node test/logik-test.js` im Projektordner (**123 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
