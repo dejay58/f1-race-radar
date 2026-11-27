@@ -1,6 +1,6 @@
 # F1 Race Radar – Anleitung für TestFlight (iPhone)
 
-Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 13** · Expo SDK 58 · geprüft mit **138 automatischen Tests**
+Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 14** · Expo SDK 58 · geprüft mit **148 automatischen Tests**
 
 ---
 
@@ -15,7 +15,49 @@ Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 13** · Expo SDK 58
 | **Ton** | 7 Erinnerungstöne mit Vorschau: Systemton, Ping, Boxentafel, Glockenspiel, Start-Horn, Motorengeräusch, **Vorbeifahrt/Doppler (Standard)** |
 | **Einstellungen** | Vorlaufzeiten, Senderfilter, Testmitteilung, Status, „Eingeplant im Gerät" |
 
-### Neu (noch nicht in TestFlight – kommt mit dem nächsten Build): stabile Fehleranzeige
+### Neu ab Build 14: Funk-Updates (OTA) – Code-Fixes ohne neuen Build
+
+Seit Build 14 kann die App **Code und Dateien nachladen**, ohne dass ein neuer TestFlight-Build
+nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
+
+| | Wert |
+|---|---|
+| Baustein | `expo-updates ~58.0.23` (auf SDK 58 abgestimmt) |
+| Adresse | `https://u.expo.dev/d57cc8a7-cb98-4a9b-920d-d6ffe6e545ec` |
+| Kanal im Build | **`preview`** (in `Expo.plist` → `EXUpdatesRequestHeaders.expo-channel-name`) |
+| Laufzeit-Version | **`1.0.0`** – Politik `appVersion` |
+| Startverzögerung | **0 ms** (`EXUpdatesLaunchWaitMs = 0`) – OTA macht den Start **nicht** langsamer |
+| Kosten | im Free-Plan enthalten (1.000 „aktive Installationen"/Monat) |
+| Erstes Update | veröffentlicht 27.11.2026 22:36 Wiener Zeit, Kennung `01a21ef0-562f-72d3-…`, Commit `eb8ad00` |
+
+**Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
+(„eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
+Laufzeit-Version, Ausgabe-Kennung und das Datum in Wiener Zeit. Der Knopf **„Nach Funk-Update
+suchen"** lädt eine neuere Ausgabe sofort herunter.
+
+**Wichtig zum Ablauf:** Ein geladenes Update wird **beim nächsten App-Start** aktiv, nicht im
+laufenden Betrieb. Also: Update suchen → App ganz schließen → neu öffnen → die Code-Fassung
+steht auf „per Funk-Update geladen".
+
+**Was OTA kann und was nicht:**
+
+| Geht als Funk-Update | Braucht weiterhin einen Build |
+|---|---|
+| Logik in TypeScript (z. B. der Live-Fix aus Build 14) | Info.plist, z. B. Querformat (Build 12) |
+| Texte, Layout-Logik, Sortierungen | Mitteilungsrechte, Push-Einstellungen |
+| Dateien/Assets, z. B. die Erinnerungstöne (WAV) | App-Icon, Startbildschirm |
+| Fehlerbehebungen in der Auswertung | neue native Bausteine, Expo-SDK-Upgrade |
+
+**Befehl für ein Funk-Update** (vom Betreiber, dauert ~1 min, kostet kein Build-Kontingent):
+
+```
+EXPO_TOKEN=… npx eas update --branch preview --environment production --message "Beschreibung"
+```
+
+Zurückholen, falls ein Update nicht gefällt: `npx eas update:roll-back-to-embedded --branch preview`
+– dann läuft wieder die Fassung aus dem Build.
+
+### Neu ab Build 14: stabile Fehleranzeige
 
 Gemeldet am 27.11.2026: *„wenn ich auf Live klicke kommt lange nix, oben links steht im 5-s-Takt FEHLER"*.
 Zwei unabhängige Ursachen, beide belegt und behoben:
@@ -146,13 +188,32 @@ Gültigkeit: Ein TestFlight-Build hält **90 Tage**. Vor Ablauf einfach die Buil
 
 ## 6. Aktualisieren der App
 
-Nach Änderungen am Quellcode oder für eine neue Saison:
+Seit Build 14 gibt es **zwei** Wege – welcher passt, hängt von der Art der Änderung ab:
+
+**Weg 1 (häufig): Funk-Update.** Für alles, was Logik, Texte oder Dateien betrifft. Dauert rund
+eine Minute, kostet **kein** Build-Kontingent, und TestFlight muss nichts prüfen:
+
+```
+npx eas update --branch preview --environment production --message "was geändert wurde"
+```
+
+Am iPhone: *Mehr → Funk-Updates (OTA) → Nach Funk-Update suchen*, dann die App neu starten.
+
+**Weg 2 (selten): neuer Build.** Nur wenn Natives geändert wurde – Info.plist, Querformat,
+Rechte, Icon, neue Bausteine, SDK-Upgrade. **Dabei die Laufzeit-Version erhöhen**, sonst nimmt
+das Gerät später ein OTA-Update an, das nicht zum Binary passt: `version` in `app.json` anpassen
+(Politik `appVersion`).
 
 ```
 npx eas build --platform ios --profile preview --auto-submit
 ```
 
-Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone erhalten.
+Free-Plan: **15 iOS-Builds pro Monat**, fehlerhafte zählen mit; Reset am 1. des Monats. Mehr
+Builds gibt es nur über den kostenpflichtigen Plan **Starter (19 $/Monat, 45 $ Build-Guthaben
+≈ 22 iOS-Builds, 2 $ pro Build darüber)** – einzelne Builds zukaufen ist auf Free nicht möglich.
+
+Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone erhalten – bei
+beiden Wegen.
 
 ---
 
@@ -164,11 +225,15 @@ Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone 
 | Live-Timing zeigt „blockiert" | Das Netz weist die direkte Verbindung ab (z. B. Firmennetz). Die App wechselt automatisch auf die Ausweichroute über Ihren Webspace; abschaltbar unter *Mehr* |
 | Live-Timing zeigt `BACKUP` statt `LIVE` | Daten kommen über den Webspace-Spiegel – entweder als Warmstart (Sekundenbruchteile, bis der Feed übernimmt) oder weil die Direktverbindung nicht zustande kam. Beides ist normal, die Tabelle stimmt |
 | Live-Timing leer außerhalb einer Session | Der Feed sendet nur während Sessions; gezeigt wird dann der letzte Stand bzw. der Spiegel. Zum Ausprobieren der Tabelle: *Live → Demo ansehen* |
-| App dreht nicht ins Querformat | Querformat gibt es erst ab **Build 12** (Info.plist wird beim Bauen geschrieben). In TestFlight prüfen, ob „1.0.0 (13)" installiert ist |
-| Live-Daten kommen verzögert | Ab **Build 13** behoben (Warmstart, paralleles Laden, 5 Updates/s). Prüfen, ob Build 13 installiert ist: TestFlight → „1.0.0 (13)" |
-| Pille wechselt im Sekundentakt auf FEHLER | Behoben im nächsten Build (Meldung wird nur noch bei Änderung gesetzt, Spiegel wird bei Ausfall nur alle 30 s gefragt). Kachel **Verbindung** → Diagnosezeile zeigt die Ursache |
+| App dreht nicht ins Querformat | Querformat gibt es erst ab **Build 12** (Info.plist wird beim Bauen geschrieben) – und es ist **nativ**, kommt also nie per Funk-Update. In TestFlight prüfen, ob „1.0.0 (14)" installiert ist |
+| Live-Daten kommen verzögert | Ab **Build 13** behoben (Warmstart, paralleles Laden, 5 Updates/s). Prüfen, ob Build 14 installiert ist: TestFlight → „1.0.0 (14)" |
+| Pille wechselt im Sekundentakt auf FEHLER | Ab **Build 14** behoben: Meldung wird nur noch bei Änderung gesetzt, ein toter Spiegel wird nur alle 30 s gefragt. Kachel **Verbindung** → Diagnosezeile nennt die Ursache |
 | „Spiegel offline" in der Diagnosezeile | Kein App-Fehler: der **Pitwall-Heimserver läuft nicht**. Am Heim-PC *start-online.bat* starten bzw. in Pitwall den Button **„Online-Zugang"** drücken – danach liefert `ki.dronepix.at/F1Pitwall` wieder Daten |
 | „F1-Feed antwortet nicht (403)" | Das aktuelle Netz wird vom F1-Dienst abgewiesen (Mobilfunk-/Firmen-IP). Anderes Netz (WLAN ↔ LTE) probieren; die App versucht es automatisch alle 15 s weiter |
+| Funk-Update kommt nicht an | Drei Bedingungen müssen passen: **Kanal** (Build 14 = `preview`), **Laufzeit-Version** (`1.0.0`) und Gerät hat Netz. Prüfung am Gerät: *Mehr → Funk-Updates (OTA) → Nach Funk-Update suchen*. Steht dort „Keine neuere Ausgabe", ist der aktuelle Stand schon geladen |
+| Code-Fassung steht auf „eingebettet" | Normal nach einer Neuinstallation aus TestFlight: es läuft die Fassung aus dem Build. Ein geladenes Funk-Update wird **beim nächsten Start** aktiv – App ganz schließen und neu öffnen |
+| Funk-Update soll weg | `npx eas update:roll-back-to-embedded --branch preview` – danach läuft wieder die Fassung aus dem Build |
+| App startet nach einem Funk-Update nicht mehr | expo-updates fällt bei einem Fehlstart selbst auf die eingebettete Fassung zurück (in den Einstellungen als „Notfallstart" sichtbar). Zusätzlich Rückholung wie eine Zeile darüber |
 | Build-Fehler „credentials" | Signaturdateien fehlen (siehe Weg A) – `credentials.json` + `credentials/` vom Betreiber holen. **Nicht** einfach `credentialsSource: local` entfernen (Zertifikats-Limit im Team!) |
 | Build-Fehler „Signing certificate … is not valid for code signing" | Das Zertifikat wurde im Apple-Konto widerrufen. Prüfung/Neuausstellung: `python3 /home/user/asc_cert_check.py --fix` (liegt beim Betreiber, nicht im Zip); danach neu bauen |
 | Uhrzeit stimmt nicht | Die App rechnet fest in Wiener Zeit (inkl. Sommer-/Winterzeit), unabhängig von der iPhone-Zeitzone |
@@ -184,6 +249,7 @@ Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone 
 - **TV-Programm:** `radarf1.dronepix.at/epg.php` – liest tvheute.at (ORF 1, ServusTV), 8 Tage im Voraus, 12 h Zwischenspeicher.
 - **Live-Timing:** `livetiming.formula1.com` (SignalR Core), direkt vom iPhone. Ausweichroute: `radarf1.dronepix.at/api/live` (Ihr Windows-Server), nur falls die direkte Verbindung scheitert.
 - **Erinnerungen:** ausschließlich lokale iOS-Mitteilungen – funktionieren auch ohne Netz und im Flugmodus.
+- **Funk-Updates (OTA, ab Build 14):** beim Start fragt die App **im Hintergrund** bei `u.expo.dev` nach, ob auf dem Kanal `preview` eine neuere Ausgabe für die Laufzeit-Version `1.0.0` liegt. `EXUpdatesLaunchWaitMs = 0` ⇒ der Start wird dafür **nie** angehalten; eine gefundene Ausgabe wird beim nächsten Start geladen. Übertragen werden nur JS-Code und Assets, kein nativer Code. Ohne Netz passiert schlicht nichts – die eingebettete Fassung läuft.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**143 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**148 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
