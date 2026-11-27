@@ -1329,6 +1329,53 @@ asyncTest('Wetter-Cache: letzter Stand der Session kommt sofort aus dem Gerät',
   assert.strictEqual(await meteo.loadCachedWeather('2026-23-race'), null, 'andere Session darf nichts erben');
 });
 
+console.log('\n=== 21. Funk-Updates (OTA): Konfiguration am Gerät ===');
+
+const appCfg = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '..', 'app.json'), 'utf8')).expo;
+const easCfg = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '..', 'eas.json'), 'utf8'));
+const pkgCfg = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '..', 'package.json'), 'utf8'));
+
+test('expo-updates ist installiert und auf die SDK-Version abgestimmt', () => {
+  const v = pkgCfg.dependencies['expo-updates'];
+  assert.ok(v, 'expo-updates fehlt in dependencies');
+  assert.ok(v.startsWith('~58.'), `Version ${v} passt nicht zu Expo SDK 58`);
+});
+
+test('updates.url zeigt auf die Projekt-ID aus extra.eas.projectId', () => {
+  const pid = appCfg.extra?.eas?.projectId;
+  assert.ok(pid, 'extra.eas.projectId fehlt');
+  assert.strictEqual(appCfg.updates?.url, `https://u.expo.dev/${pid}`);
+  assert.strictEqual(appCfg.updates?.enabled, true);
+  assert.strictEqual(appCfg.updates?.checkAutomatically, 'ON_LOAD');
+});
+
+test('OTA verzögert den App-Start nicht (fallbackToCacheTimeout = 0)', () => {
+  // Wichtigster Wert der ganzen Sektion: Die Beschwerde „lange nix" war ein
+  // Starttempo-Thema. Ein positiver Wert würde JEDEN Start blockieren, bis ein
+  // Update geprüft ist – das darf nie wieder hineinrutschen.
+  assert.strictEqual(appCfg.updates?.fallbackToCacheTimeout, 0);
+  assert.strictEqual(appCfg.ios?.buildNumber, '1', 'buildNumber kommt von EAS (appVersionSource: remote)');
+});
+
+test('runtimeVersion ist gesetzt und passt zur App-Version', () => {
+  // appVersion-Politik: läuft eine native Änderung ohne Versions-Plus ein,
+  // passt die Laufzeit-Version nicht mehr und das Update wird NICHT geladen –
+  // lieber kein Update als eine unpassende Fassung auf dem Gerät.
+  assert.deepStrictEqual(appCfg.runtimeVersion, { policy: 'appVersion' });
+  assert.strictEqual(easCfg.cli?.appVersionSource, 'remote');
+});
+
+test('eas.json: preview und production haben je einen eigenen Kanal', () => {
+  assert.strictEqual(easCfg.build.preview.channel, 'preview');
+  assert.strictEqual(easCfg.build.production.channel, 'production');
+  assert.notStrictEqual(
+    easCfg.build.preview.channel,
+    easCfg.build.production.channel,
+    'Test- und Produktupdates dürfen sich nicht mischen',
+  );
+  assert.strictEqual(easCfg.submit.preview.ios.ascAppId, '6839352062');
+});
+
 /* ---------------- Auswertung: wartet auf ALLE async-Prüfungen ---------------- */
 Promise.all(pending).then(() => {
   console.log('\n==============================================');

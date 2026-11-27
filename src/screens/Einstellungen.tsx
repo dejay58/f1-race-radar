@@ -4,6 +4,7 @@ import * as Application from 'expo-application';
 import { Asset } from 'expo-asset';
 import { createAudioPlayer } from 'expo-audio';
 import * as Notifications from 'expo-notifications';
+import * as Updates from 'expo-updates';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -62,6 +63,81 @@ function Stepper({
         <Text style={styles.stepText}>+</Text>
       </Pressable>
     </View>
+  );
+}
+
+/**
+ * Funk-Update (OTA): zeigt, welche Code-Fassung gerade läuft, und lädt eine
+ * neuere nach. Absichtlich sichtbar – sonst ist am Gerät nicht unterscheidbar,
+ * ob ein Fix angekommen ist oder noch im TestFlight-Build fehlt.
+ *
+ * `EXUpdatesLaunchWaitMs` ist 0: der App-Start wird durch OTA nie verzögert.
+ * Ein geladenes Update wird beim NÄCHSTEN Start aktiv, nicht im laufenden.
+ */
+function OtaCard() {
+  const [meldung, setMeldung] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+
+  const quelle = !Updates.isEnabled
+    ? 'in dieser Ausgabe nicht aktiv'
+    : Updates.isEmbeddedLaunch
+      ? 'eingebettet (direkt aus dem TestFlight-Build)'
+      : 'per Funk-Update geladen';
+
+  // `createdAt` ist ein Date-Objekt (nicht ISO-Text); fmtFull will Millisekunden.
+  // Ein fehlendes/unbrauchbares Datum darf nicht als „NaN" in der Anzeige landen.
+  const otaMs = Updates.createdAt instanceof Date ? Updates.createdAt.getTime() : NaN;
+  const otaZeit = Number.isFinite(otaMs) ? `${fmtFull(otaMs)} (Wiener Zeit)` : '–';
+
+  const suchen = useCallback(async () => {
+    setBusy(true);
+    setMeldung('Suche nach einer neueren Ausgabe …');
+    try {
+      if (!Updates.isEnabled) {
+        setMeldung('OTA ist in dieser Ausgabe nicht aktiv – hier hilft nur ein neuer Build.');
+        return;
+      }
+      const res = await Updates.checkForUpdateAsync();
+      if (!res.isAvailable) {
+        setMeldung('Keine neuere Ausgabe verfügbar – es läuft der aktuelle Stand.');
+        return;
+      }
+      await Updates.fetchUpdateAsync();
+      setMeldung('Neue Ausgabe geladen. Sie wird beim nächsten App-Start aktiv.');
+    } catch (e: any) {
+      setMeldung(`Prüfung nicht möglich: ${String(e?.message ?? e).slice(0, 70)}`);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  return (
+    <Card>
+      <KeyValue k="Code-Fassung" v={quelle} />
+      <KeyValue k="Kanal" v={Updates.channel ?? '–'} />
+      <KeyValue k="Laufzeit-Version" v={Updates.runtimeVersion || '–'} mono />
+      <KeyValue
+        k="Ausgabe-Kennung"
+        v={Updates.updateId ? Updates.updateId.slice(0, 8) : '–'}
+        mono
+      />
+      <KeyValue k="Ausgabe vom" v={otaZeit} />
+      {Updates.isEmergencyLaunch ? (
+        <KeyValue k="Notfallstart" v={Updates.emergencyLaunchReason || 'ja'} />
+      ) : null}
+      {meldung ? <Text style={styles.otaHinweis}>{meldung}</Text> : null}
+      <View style={{ height: spacing.md }} />
+      <Button
+        label={busy ? 'Suche …' : 'Nach Funk-Update suchen'}
+        variant="ghost"
+        onPress={() => void suchen()}
+        disabled={busy}
+      />
+      <Text style={styles.otaKleingedruckt}>
+        Natives – Querformat, Mitteilungsrechte, Icon, neue Bausteine – braucht weiterhin einen
+        TestFlight-Build. Funk-Updates tragen nur Code und Dateien (z. B. Töne) nach.
+      </Text>
+    </Card>
   );
 }
 
@@ -321,6 +397,9 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
         <Button label="Kalender jetzt neu laden" variant="ghost" onPress={() => void state.refresh()} />
       </Card>
 
+      <SectionTitle>Funk-Updates (OTA)</SectionTitle>
+      <OtaCard />
+
       <Card style={styles.infoCard}>
         <Text style={styles.infoTitle}>So arbeitet die App</Text>
         <Text style={styles.infoText}>
@@ -329,6 +408,8 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
           TV-Programm vom Webspace{'\n'}
           • Erinnerungen: lokale iOS-Mitteilungen – funktionieren auch ohne Netz{'\n'}
           • Live-Timing: direkte Verbindung zum offiziellen F1-Feed{'\n'}
+          • Code-Korrekturen kommen als Funk-Update (OTA) aufs Gerät – ohne neuen
+          TestFlight-Build; sichtbar erst beim nächsten Start{'\n'}
           • Kein Benutzerkonto, keine Werbung, keine Weitergabe von Daten
         </Text>
       </Card>
@@ -378,4 +459,16 @@ const styles = StyleSheet.create({
   infoCard: { backgroundColor: colors.bgElevated, borderColor: colors.border },
   infoTitle: { color: colors.text, fontSize: fonts.body, fontWeight: '700', marginBottom: spacing.sm },
   infoText: { color: colors.textDim, fontSize: fonts.small, lineHeight: 21 },
+  otaHinweis: {
+    color: colors.text,
+    fontSize: fonts.small,
+    lineHeight: 19,
+    marginTop: spacing.sm,
+  },
+  otaKleingedruckt: {
+    color: colors.textFaint,
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginTop: spacing.sm,
+  },
 });
