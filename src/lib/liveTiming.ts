@@ -421,6 +421,11 @@ export class LiveTimingClient {
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private fallbackTimer: ReturnType<typeof setInterval> | null = null;
   private backupPollMs = BACKUP_POLL_MS;
+  /**
+   * Zeitgrenze für einen Verbindungsaufbau. Als Feld (nicht als Konstante),
+   * damit der Wächter testbar ist, ohne 15 s pro Testlauf zu warten.
+   */
+  wsConnectTimeoutMs = WS_CONNECT_TIMEOUT_MS;
   private stopRequested = true;
   private cookie = '';
   /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
@@ -647,10 +652,10 @@ export class LiveTimingClient {
         this.ws = null;
         reject(
           new Error(
-            `Zeitüberschreitung beim Verbindungsaufbau (${Math.round(WS_CONNECT_TIMEOUT_MS / 1000)} s)`,
+            `Zeitüberschreitung beim Verbindungsaufbau (${Math.round(this.wsConnectTimeoutMs / 1000)} s)`,
           ),
         );
-      }, WS_CONNECT_TIMEOUT_MS);
+      }, this.wsConnectTimeoutMs);
 
       /** Genau einmal auflösen/ablehnen und den Wächter entschärfen. */
       const settle = (fn: () => void) => {

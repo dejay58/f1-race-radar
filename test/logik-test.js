@@ -1182,6 +1182,35 @@ test('Klient: toter Spiegel wird als solcher gemeldet, gedrosselt und flackert n
   assert.strictEqual(c.detail, vorher, 'dieselbe Meldung darf nicht neu gesetzt werden (Flackern)');
 });
 
+// Kein `await` hier: Außerhalb von mainRun sammelt `pending` die Prüfungen,
+// ein await auf oberster Ebene machte die ganze Datei für Node zu ESM.
+asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nicht', async () => {
+  // Belegt am 27.11.2026: Ohne Zeitgrenze hing EIN stecken gebliebener
+  // WebSocket-Handshake die ganze connectLoop auf – kein Neuversuch, keine
+  // Meldung, nur Warten. Genau das „ich klicke auf Live und es kommt lange nix".
+  // Hermetisch: `negotiate` am Objekt ersetzt statt `global.fetch` – die
+  // Netztests dieses Laufs laufen parallel und dürfen nicht ins Stolpern kommen.
+  const echtesWs = global.WebSocket;
+  global.WebSocket = class {
+    send() {}
+    close() {}
+  }; // meldet sich nie: kein onopen, kein onerror, kein onclose
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.wsConnectTimeoutMs = 600; // testbar ohne 15 s Wartezeit
+  c.negotiate = async () => ({ token: 'TOK123', cookie: '' });
+  try {
+    void c.start('waechter-test');
+    await new Promise((r) => setTimeout(r, 1600));
+    assert.ok(c.attempts >= 2, `nach dem Wächter muss ein neuer Versuch kommen, hat ${c.attempts}`);
+    assert.ok(/Zeitüberschreitung/.test(c.lastError || ''), `Fehlermeldung: ${c.lastError}`);
+    assert.strictEqual(c.status, 'verbinde', 'während des Neuversuchs darf keine Endgültigkeit angezeigt werden');
+  } finally {
+    c.stop();
+    global.WebSocket = echtesWs;
+  }
+});
+
 test('shouldFlush: höchstens 5 UI-Updates pro Sekunde, Nachlieferung garantiert', () => {
   assert.strictEqual(lt.EMIT_MIN_INTERVAL_MS, 200);
   assert.strictEqual(lt.shouldFlush(null, 1000), true, 'erster Stand sofort');
