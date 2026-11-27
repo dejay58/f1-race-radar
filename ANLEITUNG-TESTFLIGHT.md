@@ -1,6 +1,6 @@
 # F1 Race Radar – Anleitung für TestFlight (iPhone)
 
-Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 12** · Expo SDK 58 · geprüft mit **123 automatischen Tests**
+Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 13** · Expo SDK 58 · geprüft mit **138 automatischen Tests**
 
 ---
 
@@ -14,6 +14,27 @@ Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 12** · Expo SDK 58
 | **Erinnerungen** | Lokale iOS-Mitteilungen: Rennen −30 min, Qualifying −10 min, Sprint −15 min, **Trainings −10 min (eigenes einstellbares Feld, 0 = aus)**; einzelne Trainings per Glocke aktivierbar |
 | **Ton** | 7 Erinnerungstöne mit Vorschau: Systemton, Ping, Boxentafel, Glockenspiel, Start-Horn, Motorengeräusch, **Vorbeifahrt/Doppler (Standard)** |
 | **Einstellungen** | Vorlaufzeiten, Senderfilter, Testmitteilung, Status, „Eingeplant im Gerät" |
+
+### Neu ab Build 13: Live-Daten sofort statt nach Sekunden
+
+Gemessen und behoben – vier Bremsen kosteten zusammen bis zu einer halben Minute:
+
+| Vorher | Jetzt |
+|---|---|
+| Kalender lud **drei** Saisons hintereinander; jede noch leere Zukunftssaison klapperte alle Quellen ab (~2,7 s) | nur laufende + nächste Saison, **parallel**, „Quelle lebt, Saison noch leer" gilt als Antwort ⇒ **gemessen 69 ms** |
+| Danach wurde erst das TV-Programm geladen und **alle Erinnerungen eingeplant**, bevor die App „bereit" war (2–4 s) | Kalender sofort sichtbar, TV-Programm und Erinnerungen laufen im Hintergrund nach |
+| Die Live-Verbindung begann erst **20 min vor Sessionbeginn** – früher hineinschauen = leere Tabelle | der Live-Tab verbindet **beim Öffnen**, trennt beim Verlassen nur außerhalb eines Session-Fensters |
+| Scheiterte die Direktverbindung, liefen **6 Versuche mit bis zu 8 s Pause** (~31 s), bevor die Ausweichroute startete | die Ausweichroute läuft **sofort parallel mit** („Warmstart") und tritt zurück, sobald der offizielle Feed liefert; 4 Versuche mit 0,6/1,2/1,8/2,4 s |
+
+Zusätzlich: die Tabelle zeichnet höchstens **5× pro Sekunde** neu (der Feed liefert 10–30 Meldungen/s –
+jede einzeln zu verarbeiten blockierte die Oberfläche), und das Streckenwetter liegt pro Session im
+Gerätespeicher, sodass die Wetterkachel beim Öffnen sofort gefüllt ist.
+
+**Messung am echten Spiegel:** volle Timing-Tabelle mit 23 Fahrern plus Wetter nach **1,25 s**.
+
+Was Sie in der Kopfzeile sehen: `BACKUP` = Daten kommen über den Webspace-Spiegel (Warmstart oder
+Notbetrieb), `LIVE` = der offizielle F1-Feed liefert direkt. Der Umschlag auf `LIVE` passiert
+automatisch, sobald der Feed Daten schickt.
 
 ### Neu ab Build 12: Querformat im Live-Tab
 
@@ -123,8 +144,10 @@ Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone 
 |---|---|
 | „Keine Mitteilungen" | iPhone: Einstellungen → Mitteilungen → F1 Radar → erlauben. In der App: *Mehr → Testmitteilung senden* |
 | Live-Timing zeigt „blockiert" | Das Netz weist die direkte Verbindung ab (z. B. Firmennetz). Die App wechselt automatisch auf die Ausweichroute über Ihren Webspace; abschaltbar unter *Mehr* |
-| Live-Timing leer außerhalb einer Session | Normal – der Feed sendet nur während Sessions. Zum Ansehen der Tabelle: *Live → Demo ansehen* |
-| App dreht nicht ins Querformat | Querformat gibt es erst ab **Build 12** (Info.plist wird beim Bauen geschrieben). In TestFlight prüfen, ob „1.0.0 (12)" installiert ist |
+| Live-Timing zeigt `BACKUP` statt `LIVE` | Daten kommen über den Webspace-Spiegel – entweder als Warmstart (Sekundenbruchteile, bis der Feed übernimmt) oder weil die Direktverbindung nicht zustande kam. Beides ist normal, die Tabelle stimmt |
+| Live-Timing leer außerhalb einer Session | Der Feed sendet nur während Sessions; gezeigt wird dann der letzte Stand bzw. der Spiegel. Zum Ausprobieren der Tabelle: *Live → Demo ansehen* |
+| App dreht nicht ins Querformat | Querformat gibt es erst ab **Build 12** (Info.plist wird beim Bauen geschrieben). In TestFlight prüfen, ob „1.0.0 (13)" installiert ist |
+| Live-Daten kommen verzögert | Ab **Build 13** behoben (Warmstart, paralleles Laden, 5 Updates/s). Prüfen, ob Build 13 installiert ist: TestFlight → „1.0.0 (13)" |
 | Build-Fehler „credentials" | Signaturdateien fehlen (siehe Weg A) – `credentials.json` + `credentials/` vom Betreiber holen. **Nicht** einfach `credentialsSource: local` entfernen (Zertifikats-Limit im Team!) |
 | Build-Fehler „Signing certificate … is not valid for code signing" | Das Zertifikat wurde im Apple-Konto widerrufen. Prüfung/Neuausstellung: `python3 /home/user/asc_cert_check.py --fix` (liegt beim Betreiber, nicht im Zip); danach neu bauen |
 | Uhrzeit stimmt nicht | Die App rechnet fest in Wiener Zeit (inkl. Sommer-/Winterzeit), unabhängig von der iPhone-Zeitzone |
@@ -135,11 +158,11 @@ Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone 
 
 - **Kalender:** `api.jolpi.ca` (öffentlich, kein Schlüssel nötig). Zweite Quelle: `radarf1.dronepix.at/kalender.php?season=2026`.
 - **WM-Stand:** `api.jolpi.ca` bzw. Spiegel `radarf1.dronepix.at/kalender.php?standings=driverStandings|constructorStandings` (30 min Zwischenspeicher). Jahreswechsel wird automatisch erkannt, Pull-to-refresh im Live-Tab.
-- **Streckenwetter:** offizieller F1-Feed, sobald eine Session läuft; bis dahin Open-Meteo als Ausweichquelle (mit Quellen-Kennzeichnung, Stationsdruck).
-- **Pitwall-Ausweichroute:** `ki.dronepix.at/F1Pitwall/api/state` – nur wenn die direkte Verbindung scheitert **und** der Stand höchstens 2 Stunden alt ist.
+- **Streckenwetter:** offizieller F1-Feed, sobald eine Session läuft; bis dahin Open-Meteo als Ausweichquelle (mit Quellen-Kennzeichnung, Stationsdruck). Der letzte Stand jeder Session bleibt im Gerätespeicher, damit die Kachel beim Öffnen sofort gefüllt ist.
+- **Pitwall-Ausweichroute:** `ki.dronepix.at/F1Pitwall/api/state` – ab Build 13 **schon während des Verbindungsaufbaus** (Warmstart, alle 3 s) und danach nur, solange die direkte Verbindung keine Daten liefert; der Stand darf höchstens 2 Stunden alt sein und muss zur erwarteten Session passen. Sobald der offizielle Feed `DriverList`/`TimingData`/`SessionInfo` schickt, übernimmt er wieder.
 - **TV-Programm:** `radarf1.dronepix.at/epg.php` – liest tvheute.at (ORF 1, ServusTV), 8 Tage im Voraus, 12 h Zwischenspeicher.
 - **Live-Timing:** `livetiming.formula1.com` (SignalR Core), direkt vom iPhone. Ausweichroute: `radarf1.dronepix.at/api/live` (Ihr Windows-Server), nur falls die direkte Verbindung scheitert.
 - **Erinnerungen:** ausschließlich lokale iOS-Mitteilungen – funktionieren auch ohne Netz und im Flugmodus.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**123 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**138 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
