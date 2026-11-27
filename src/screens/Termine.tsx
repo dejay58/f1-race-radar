@@ -8,7 +8,7 @@ import { Card, Chip, SectionTitle } from '../components/ui';
 import { fmtDayShort, fmtWeekdayLong, toVienna } from '../lib/time';
 import type { Session } from '../lib/types';
 import type { AppState } from '../state/useAppState';
-import { colors, fonts, radius, spacing } from '../theme';
+import { colors, contentMaxWidth, fonts, radius, spacing } from '../theme';
 
 type FilterKey = 'all' | 'race' | 'qualifying' | 'sprint' | 'practice' | 'future';
 
@@ -150,7 +150,7 @@ export function TermineScreen({
             </Text>
           </Card>
         }
-        contentContainerStyle={{ paddingBottom: spacing.xl }}
+        contentContainerStyle={{ paddingBottom: spacing.xl, width: '100%', maxWidth: contentMaxWidth, alignSelf: 'center' }}
       />
     </View>
   );
@@ -158,7 +158,14 @@ export function TermineScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  head: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg, paddingBottom: spacing.sm },
+  head: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.sm,
+    width: '100%',
+    maxWidth: contentMaxWidth,
+    alignSelf: 'center',
+  },
   title: { color: colors.text, fontSize: fonts.title, fontWeight: '900' },
   sub: { color: colors.textFaint, fontSize: fonts.small, marginTop: 2, marginBottom: spacing.md },
   search: {

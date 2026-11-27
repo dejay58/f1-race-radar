@@ -3,7 +3,7 @@
     "name": "F1 Race Radar",
     "slug": "f1-race-radar",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "scheme": "f1radar",

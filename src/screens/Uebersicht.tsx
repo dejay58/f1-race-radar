@@ -10,7 +10,7 @@ import { KIND_ICON } from '../lib/broadcasters';
 import { leadMinutesFor } from '../lib/notifications';
 import { countdown, fmtDayShort, fmtFull, fmtTime } from '../lib/time';
 import type { AppState } from '../state/useAppState';
-import { colors, fonts, spacing } from '../theme';
+import { colors, contentMaxWidth, fonts, spacing } from '../theme';
 
 export function UebersichtScreen({
   state,
@@ -153,7 +153,7 @@ export function UebersichtScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.lg },
+  content: { padding: spacing.lg, width: '100%', maxWidth: contentMaxWidth, alignSelf: 'center' },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.lg },
   appName: { color: colors.text, fontSize: fonts.hero - 8, fontWeight: '900', letterSpacing: -0.5 },
   appSub: { color: colors.textFaint, fontSize: fonts.small, marginTop: 2 },

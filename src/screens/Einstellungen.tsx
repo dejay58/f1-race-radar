@@ -12,7 +12,7 @@ import { cancelEverything, sendTestNow } from '../lib/notifications';
 import { REMINDER_SOUNDS } from '../lib/reminderSounds';
 import { fmtFull } from '../lib/time';
 import type { AppState } from '../state/useAppState';
-import { colors, fonts, spacing } from '../theme';
+import { colors, contentMaxWidth, fonts, spacing } from '../theme';
 
 const SOUND_PREVIEWS: Record<string, any> = {
   ping: require('../../assets/sounds/reminder-ping.wav'),
@@ -340,7 +340,7 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.lg },
+  content: { padding: spacing.lg, width: '100%', maxWidth: contentMaxWidth, alignSelf: 'center' },
   title: { color: colors.text, fontSize: fonts.title, fontWeight: '900' },
   sub: { color: colors.textFaint, fontSize: fonts.small, marginTop: 2, marginBottom: spacing.lg },
   stepperRow: {

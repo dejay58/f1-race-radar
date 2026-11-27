@@ -9,7 +9,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import {
   CardShell,
@@ -31,6 +31,7 @@ import { liveClient } from '../lib/liveTiming';
 import { pitwallEngine } from '../lib/pitwall/engine';
 import { playFlagSound } from '../lib/pitwall/flagSound';
 import { fmtClock } from '../lib/pitwall/format';
+import { cardColumns, cardWidth, contentWidth, orientationOf, sheetSize } from '../lib/pitwall/layout';
 import { fetchTrackWeather } from '../lib/pitwall/meteo';
 import { buildSchedule, loadStandings } from '../lib/pitwall/schedule';
 import type { PWeather, PRadio, PitwallState } from '../lib/pitwall/types';
@@ -74,6 +75,8 @@ export function LiveScreen({ state }: { state: AppState }) {
   const [sortMode, setSortMode] = useState(false);
   const [order, setOrder] = useState<string[]>(DEFAULT_ORDER);
   const [demo, setDemo] = useState(false);
+  /** „Timing groß": Kacheln weg, Tabelle bekommt den ganzen Bildschirm */
+  const [focusTower, setFocusTower] = useState(false);
   const [tick, setTick] = useState(0);
   const [archive, setArchive] = useState<PRadio[]>([]);
   const [standings, setStandings] = useState<{ wm: any[]; wmTeams: any[]; fetched: string }>({
@@ -272,6 +275,15 @@ export function LiveScreen({ state }: { state: AppState }) {
     .filter(Boolean)
     .join(' · ');
 
+  /* Ausrichtung: Querformat nutzt die Breite (mehr Spalten, Kacheln nebeneinander) */
+  const win = useWindowDimensions();
+  const orientation = orientationOf(win.width, win.height);
+  const wide = orientation === 'landscape';
+  const avail = contentWidth(win.width, spacing.md);
+  const cols = cardColumns(avail, orientation, focusTower);
+  const colW = cardWidth(avail, cols, spacing.sm);
+  const sheet = sheetSize(win.width, win.height, orientation);
+
   const selDriver = view.drivers.find((d) => d.num === selNum) ?? null;
 
   const move = (id: string, dir: -1 | 1) => {
@@ -341,7 +353,56 @@ export function LiveScreen({ state }: { state: AppState }) {
         <StatusCard s={view} />
       </CardShell>
     ),
+    settings: demo ? null : (
+      <Card key="settings">
+        <Toggle
+          label="Automatisch verbinden"
+          hint="Öffnet die Verbindung, sobald eine Session läuft"
+          value={state.settings.liveAutoConnect}
+          onChange={(v) => void state.updateSettings({ liveAutoConnect: v })}
+        />
+        <Toggle
+          label="Backup über Webspace"
+          hint="Nur falls die direkte Verbindung scheitert: fertiger Pitwall-Stand von ki.dronepix.at"
+          value={state.settings.useFallbackServer}
+          onChange={(v) => void state.updateSettings({ useFallbackServer: v })}
+        />
+        <Toggle
+          label="Flaggen-Töne"
+          hint="Gelb / Safety Car / VSC / Rot als Signalton beim Wechsel"
+          value={state.settings.flagSounds}
+          onChange={(v) => void state.updateSettings({ flagSounds: v })}
+        />
+        <View style={styles.btnRow}>
+          <View style={{ flex: 1 }}>
+            <Button
+              label={state.live.connection.connected ? 'Verbindung trennen' : 'Jetzt verbinden'}
+              variant={state.live.connection.connected ? 'ghost' : 'primary'}
+              onPress={() => state.setLiveConnected(!state.live.connection.connected)}
+            />
+          </View>
+        </View>
+      </Card>
+    ),
+    info: (
+      <Card key="info" style={styles.infoCard}>
+        <Text style={styles.infoTitle}>Vollständig autark</Text>
+        <Text style={styles.infoText}>
+          Alle Daten kommen direkt vom offiziellen F1-Feed auf das iPhone – Timing, Sektoren,
+          Reifen, GPS-Positionen, Telemetrie, Wetter, Rennleitung und Team-Funk. Kein Server zu
+          Hause nötig. Scheitert die direkte Verbindung (z. B. Hotel-WLAN mit Filtersoftware),
+          springt automatisch der fertige Pitwall-Stand vom Webspace als Backup ein.
+        </Text>
+        <Text style={styles.infoText}>
+          Hinweis: iOS friert JavaScript im Hintergrund ein. Für lückenlose Zeiten die App während
+          der Session geöffnet lassen – die Erinnerungen laufen unabhängig davon im System.
+        </Text>
+      </Card>
+    ),
   };
+
+  /* Kacheln + die zwei festen Karten dahinter; im Fokus-Modus bleibt nur die Tabelle */
+  const gridIds = [...order, 'settings', 'info'];
 
   return (
     <ScrollView
@@ -358,7 +419,7 @@ export function LiveScreen({ state }: { state: AppState }) {
       }
     >
       {/* Kopfzeile wie Web: Modus-Pill · Session · Uhr · Runde · Q-Phase */}
-      <View style={styles.header}>
+      <View style={[styles.header, wide && styles.headerWide]}>
         <View style={styles.headerRow}>
           <View style={[styles.pill, { backgroundColor: view.mode === 'live' ? colors.accent : view.mode === 'error' ? colors.red : colors.bgElevated }]}>
             <Text style={styles.pillText}>{MODE_LABEL[view.mode] ?? view.mode}</Text>
@@ -367,9 +428,17 @@ export function LiveScreen({ state }: { state: AppState }) {
             {titleParts || 'Keine Session'}
             {s.statusDE ? `  ·  ${s.statusDE}` : ''}
           </Text>
+          {/* Querformat: Flagge wandert als Pille in die Kopfzeile – spart Höhe für die Tabelle */}
+          {wide && (
+            <View style={[styles.flagPill, { backgroundColor: flagBg(s.flag.cls) }]}>
+              <Text style={[styles.flagPillText, { color: flagFg(s.flag.cls) }]}>
+                {s.flag.label || '–'}
+              </Text>
+            </View>
+          )}
         </View>
         <View style={styles.headerRow2}>
-          <Text style={styles.clock}>{clockText}</Text>
+          <Text style={[styles.clock, wide && styles.clockWide]}>{clockText}</Text>
           {!!s.lap.current && (
             <Text style={[styles.lapPill, { color: raceDone ? colors.red : colors.green }]}>
               R {s.lap.current}
@@ -383,12 +452,14 @@ export function LiveScreen({ state }: { state: AppState }) {
         </View>
       </View>
 
-      {/* Flaggen-Banner */}
-      <View style={[styles.flagBar, { backgroundColor: flagBg(s.flag.cls) }]}>
-        <Text style={[styles.flagText, { color: flagFg(s.flag.cls) }]}>{s.flag.label || '–'}</Text>
-      </View>
+      {/* Flaggen-Banner (Hochformat; im Querformat oben als Pille) */}
+      {!wide && (
+        <View style={[styles.flagBar, { backgroundColor: flagBg(s.flag.cls) }]}>
+          <Text style={[styles.flagText, { color: flagFg(s.flag.cls) }]}>{s.flag.label || '–'}</Text>
+        </View>
+      )}
 
-      <View style={styles.chipRow}>
+      <View style={[styles.chipRow, wide && styles.chipRowWide]}>
         <Chip
           label={demo ? 'Demo: AN' : 'Demo ansehen'}
           color={demo ? colors.accent : colors.textDim}
@@ -412,67 +483,59 @@ export function LiveScreen({ state }: { state: AppState }) {
           }}
         />
         <Chip label={sortMode ? 'Sortieren: FERTIG' : 'Kacheln sortieren'} color={sortMode ? colors.accent : colors.textDim} filled={sortMode} onPress={() => setSortMode(!sortMode)} />
+        <Chip
+          label={focusTower ? 'Timing groß: AN' : 'Timing groß'}
+          color={focusTower ? colors.accent : colors.textDim}
+          filled={focusTower}
+          onPress={() => setFocusTower(!focusTower)}
+        />
         <Chip label={`${view.drivers.length} Fahrer`} color={colors.textDim} small />
+        {wide && <Chip label={cols > 1 ? `${cols} Spalten` : '1 Spalte'} color={colors.textFaint} small />}
       </View>
 
-      <View style={{ height: spacing.sm }} />
-      <TimingTower state={view} selNum={selNum} onOpen={(n) => setSelNum(n)} />
-      <View style={{ height: spacing.md }} />
+      <View style={{ height: wide ? spacing.xs : spacing.sm }} />
+      <TimingTower
+        state={view}
+        selNum={selNum}
+        onOpen={(n) => setSelNum(n)}
+        layout={orientation}
+        availWidth={avail}
+        focus={focusTower}
+      />
 
-      <CardShell id="map" title="Streckenkarte" sub={view.cars.length ? `${view.cars.length} Autos · live` : ''}>
-        <MapCard s={view} />
-      </CardShell>
+      {!focusTower && (
+        <>
+          <View style={{ height: spacing.md }} />
 
-      {order.map((id) => cards[id])}
+          <CardShell id="map" title="Streckenkarte" sub={view.cars.length ? `${view.cars.length} Autos · live` : ''}>
+            <MapCard s={view} />
+          </CardShell>
 
-      {!demo && (
-        <Card>
-          <Toggle
-            label="Automatisch verbinden"
-            hint="Öffnet die Verbindung, sobald eine Session läuft"
-            value={state.settings.liveAutoConnect}
-            onChange={(v) => void state.updateSettings({ liveAutoConnect: v })}
-          />
-          <Toggle
-            label="Backup über Webspace"
-            hint="Nur falls die direkte Verbindung scheitert: fertiger Pitwall-Stand von ki.dronepix.at"
-            value={state.settings.useFallbackServer}
-            onChange={(v) => void state.updateSettings({ useFallbackServer: v })}
-          />
-          <Toggle
-            label="Flaggen-Töne"
-            hint="Gelb / Safety Car / VSC / Rot als Signalton beim Wechsel"
-            value={state.settings.flagSounds}
-            onChange={(v) => void state.updateSettings({ flagSounds: v })}
-          />
-          <View style={styles.btnRow}>
-            <View style={{ flex: 1 }}>
-              <Button
-                label={state.live.connection.connected ? 'Verbindung trennen' : 'Jetzt verbinden'}
-                variant={state.live.connection.connected ? 'ghost' : 'primary'}
-                onPress={() => state.setLiveConnected(!state.live.connection.connected)}
-              />
+          {cols > 1 ? (
+            <View style={styles.gridRow}>
+              {gridIds
+                .filter((id) => cards[id])
+                .map((id) => (
+                  <View key={`g-${id}`} style={{ width: colW }}>
+                    {cards[id]}
+                  </View>
+                ))}
             </View>
-          </View>
-        </Card>
+          ) : (
+            gridIds.filter((id) => cards[id]).map((id) => cards[id])
+          )}
+        </>
       )}
 
-      <Card style={styles.infoCard}>
-        <Text style={styles.infoTitle}>Vollständig autark</Text>
-        <Text style={styles.infoText}>
-          Alle Daten kommen direkt vom offiziellen F1-Feed auf das iPhone – Timing, Sektoren,
-          Reifen, GPS-Positionen, Telemetrie, Wetter, Rennleitung und Team-Funk. Kein Server zu
-          Hause nötig. Scheitert die direkte Verbindung (z. B. Hotel-WLAN mit Filtersoftware),
-          springt automatisch der fertige Pitwall-Stand vom Webspace als Backup ein.
+      {focusTower && (
+        <Text style={styles.focusHint}>
+          „Timing groß“ ist aktiv – die Kacheln sind ausgeblendet, die Tabelle hat den ganzen
+          Bildschirm. Chip nochmal antippen bringt sie zurück.
         </Text>
-        <Text style={styles.infoText}>
-          Hinweis: iOS friert JavaScript im Hintergrund ein. Für lückenlose Zeiten die App während
-          der Session geöffnet lassen – die Erinnerungen laufen unabhängig davon im System.
-        </Text>
-      </Card>
+      )}
 
       <View style={{ height: spacing.xl }} />
-      <DriverModal d={selDriver} onClose={() => setSelNum(null)} />
+      <DriverModal d={selDriver} onClose={() => setSelNum(null)} sheet={sheet} />
     </ScrollView>
   );
 }
@@ -537,6 +600,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   flagText: { fontSize: 12, fontWeight: '900', letterSpacing: 1 },
+  headerWide: { paddingVertical: spacing.sm, gap: 4 },
+  clockWide: { fontSize: 19 },
+  flagPill: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
+  flagPillText: { fontSize: 10.5, fontWeight: '900', letterSpacing: 1 },
+  chipRowWide: { marginTop: spacing.sm, gap: spacing.xs },
+  // Kacheln nebeneinander im Querformat: nur Spaltenabstand, die Höhe kommt
+  // vom marginBottom der Kachel selbst (sonst doppelter Zeilenabstand).
+  gridRow: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.sm, alignItems: 'flex-start' },
+  focusHint: {
+    color: colors.textFaint,
+    fontSize: fonts.tiny,
+    lineHeight: 17,
+    marginTop: spacing.md,
+    textAlign: 'center',
+  },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
   btnRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
   infoCard: { backgroundColor: colors.bgElevated, borderColor: colors.border },

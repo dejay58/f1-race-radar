@@ -34,11 +34,25 @@ function Bar({ label, value, max, unit, brake }: { label: string; value: string;
   );
 }
 
-export function DriverModal({ d, onClose }: { d: PDriver | null; onClose: () => void }) {
+export function DriverModal({
+  d,
+  onClose,
+  sheet,
+}: {
+  d: PDriver | null;
+  onClose: () => void;
+  /**
+   * Querformat: schmalere, zentrierte Karte statt Vollbreite – sonst wäre das
+   * Modal breiter als hoch und die Zeilen würden unnötig lang. Werte liefert
+   * sheetSize() aus src/lib/pitwall/layout.ts.
+   */
+  sheet?: { width: number; maxHeight: number; centered: boolean };
+}) {
+  const wide = !!sheet?.centered;
   return (
     <Modal visible={!!d} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
+      <View style={[styles.backdrop, wide && styles.backdropWide]}>
+        <View style={[styles.sheet, wide ? styles.sheetWide : null, wide && sheet ? { width: sheet.width, maxHeight: sheet.maxHeight } : null]}>
           <View style={styles.head}>
             <Text style={styles.headTitle}>Fahrer {d?.num ?? ''}</Text>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -144,6 +158,8 @@ export function DriverModal({ d, onClose }: { d: PDriver | null; onClose: () => 
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
+  backdropWide: { justifyContent: 'center', alignItems: 'center', padding: spacing.md },
+  sheetWide: { borderRadius: radius.lg, borderWidth: 1 },
   sheet: {
     backgroundColor: colors.bg,
     borderTopLeftRadius: 18,

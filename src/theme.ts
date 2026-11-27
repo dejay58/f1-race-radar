@@ -39,6 +39,14 @@ export const radius = {
   pill: 999,
 } as const;
 
+/**
+ * Lesebreite für Listen und Formulare: seit die App auch ins Querformat dreht,
+ * würden Zeilen sonst bis zu 1600 pt breit. Im Hochformat ohne Wirkung
+ * (Bildschirm ist schmaler), im Querformat zentriert es den Inhalt.
+ * Der Live-Tab nutzt bewusst die volle Breite – dort zählt die Timing-Tabelle.
+ */
+export const contentMaxWidth = 760;
+
 export const fonts = {
   hero: 40,
   title: 22,

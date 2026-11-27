@@ -302,9 +302,22 @@ await asyncTest('TV-Abgleich ordnet Programmpunkte den Sessions zu', async () =>
 console.log('\n=== 7. End-to-End: echtes TV-Programm vom Webspace ===');
 
 await asyncTest('epg.php liefert Formel-1-Programm (ohne MotoGP)', async () => {
-  const res = await fetch('https://radarf1.dronepix.at/epg.php');
-  assert.strictEqual(res.status, 200, 'HTTP 200 erwartet');
-  const feed = await tv.fetchTvFeed('https://radarf1.dronepix.at/epg.php');
+  // Live-Endpunkt: bis zu vier Versuche, sonst kippt die ganze Sektion bei einem
+  // einzigen Netzwerk-Ausrutscher (die zwei Folgetests hängen an global.__feed).
+  const epgUrl = 'https://radarf1.dronepix.at/epg.php';
+  let feed = null;
+  let lastErr = null;
+  for (let i = 0; i < 4; i += 1) {
+    try {
+      const f = await tv.fetchTvFeed(epgUrl);
+      if (f && Array.isArray(f.listings) && f.listings.length > 0) { feed = f; break; }
+      lastErr = new Error('keine Fundstellen im Feed');
+    } catch (e) {
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  assert.ok(feed, `epg.php nicht nutzbar: ${lastErr && lastErr.message}`);
   assert.ok(feed.listings.length > 0, `Fundstellen: ${feed.listings.length}`);
   assert.ok(feed.totalScanned > 300, `gescannte Programmpunkte: ${feed.totalScanned}`);
   assert.ok(feed.listings.every((l) => tv.isF1(`${l.title} ${l.subtitle}`)), 'keine Fremdsportart dabei');
@@ -315,6 +328,7 @@ await asyncTest('epg.php liefert Formel-1-Programm (ohne MotoGP)', async () => {
 
 await asyncTest('Rollen: Live / Vorbericht / Analyse / Wiederholung werden unterschieden', async () => {
   const feed = global.__feed;
+  assert.ok(feed && Array.isArray(feed.listings), 'Vorbedingung: EPG-Feed fehlt (Netzwerktest davor)');
   const roles = feed.listings.map((l) => tv.classifyRole(`${l.title} ${l.subtitle}`));
   assert.ok(roles.includes('live'), 'mindestens eine Live-Übertragung gefunden');
   const replay = feed.listings.find((l) => /Das ganze Rennen|Wiederholung/i.test(l.subtitle));
@@ -327,6 +341,7 @@ await asyncTest('Rollen: Live / Vorbericht / Analyse / Wiederholung werden unter
 await asyncTest('Katar: Qualifying und Rennen werden ServusTV zugeordnet – nicht der ORF-Wiederholung', async () => {
   const payload = await cal.loadCalendar();
   const feed = global.__feed;
+  assert.ok(feed && Array.isArray(feed.listings), 'Vorbedingung: EPG-Feed fehlt (Netzwerktest davor)');
   const qatar = payload.weekends.find((w) => w.season === 2026 && w.raceName.includes('Qatar'));
   assert.ok(qatar, 'Katar-Wochenende gefunden');
 
@@ -896,6 +911,170 @@ test('Tote Vorbericht-Einstellungen sind entfernt', () => {
   assert.strictEqual('notifyTvPreshow' in S, false);
   assert.strictEqual('leadTvPreshow' in S, false);
   assert.strictEqual('notifyTvPreshow' in Object.assign({}, S), false);
+});
+
+console.log('\n=== 19. Querformat-Layout der Pitwall (layout.ts) ===');
+const lay = require('/tmp/tsout/pitwall/layout.js');
+
+test('orientationOf: iPhone hoch/quer, fast quadratisch, ungültige Werte', () => {
+  assert.strictEqual(lay.orientationOf(393, 852), 'portrait');
+  assert.strictEqual(lay.orientationOf(852, 393), 'landscape');
+  assert.strictEqual(lay.orientationOf(800, 790), 'portrait');
+  assert.strictEqual(lay.orientationOf(0, 852), 'portrait');
+  assert.strictEqual(lay.orientationOf(NaN, NaN), 'portrait');
+});
+
+test('contentWidth zieht den Seitenrand ab', () => {
+  assert.strictEqual(lay.contentWidth(852, 12), 828);
+  assert.strictEqual(lay.contentWidth(393, 12), 369);
+  assert.strictEqual(lay.contentWidth(393, -5), 393);
+});
+
+test('REGRESSION Hochformat: Spalten, Zeilenhöhe und Schriften unverändert', () => {
+  const m = lay.towerMetrics('portrait');
+  assert.deepStrictEqual(
+    {
+      pos: m.columns.pos, num: m.columns.num, drv: m.columns.drv, gap: m.columns.gap,
+      int: m.columns.int, last: m.columns.last, best: m.columns.best, sec: m.columns.sec,
+      mini: m.columns.mini, tyre: m.columns.tyre, status: m.columns.status,
+    },
+    { pos: 40, num: 30, drv: 118, gap: 62, int: 62, last: 76, best: 76, sec: 58, mini: 40, tyre: 46, status: 66 },
+  );
+  assert.strictEqual(m.rowHeight, 40);
+  assert.deepStrictEqual(m.font, { th: 10, pos: 13, cell: 11.5, tla: 12, team: 9.5, tyre: 11, gain: 8.5 });
+  assert.strictEqual(m.miniBar.w, 3.5);
+  assert.strictEqual(m.miniBar.h, 13);
+  assert.strictEqual(m.tyreDot, 16);
+  assert.strictEqual(m.showLegend, true);
+  assert.strictEqual(m.showSpeeds, false);
+  assert.strictEqual(m.width, 790);
+});
+
+test('Hochformat ohne Fokus ignoriert die verfügbare Breite', () => {
+  assert.deepStrictEqual(lay.towerMetrics('portrait'), lay.towerMetrics('portrait', { availWidth: 828 }));
+});
+
+test('Querformat: größere Schrift, höhere Zeilen, Legende ausgeblendet', () => {
+  const m = lay.towerMetrics('landscape', { availWidth: 828 });
+  const p = lay.towerMetrics('portrait');
+  assert.ok(m.font.cell > p.font.cell, 'Schrift muss im Querformat größer sein');
+  assert.ok(m.rowHeight > p.rowHeight, 'Zeilenhöhe muss im Querformat größer sein');
+  assert.strictEqual(m.showLegend, false);
+  assert.strictEqual(m.orientation, 'landscape');
+  assert.strictEqual(m.showTeam, true);
+});
+
+test('iPhone quer (828 pt): ganze Timing-Tabelle passt ohne horizontales Wischen', () => {
+  const m = lay.towerMetrics('landscape', { availWidth: 828, sectors: 3 });
+  assert.strictEqual(m.fits, true);
+  assert.ok(m.width <= 828, `Tabelle ${m.width} pt breiter als 828 pt`);
+  assert.strictEqual(m.showSpeeds, false);
+});
+
+test('Kleines Telefon quer (643 pt): Spalten schrumpfen nur bis zur Untergrenze', () => {
+  const m = lay.towerMetrics('landscape', { availWidth: 643 });
+  assert.strictEqual(m.columns.drv, Math.round(126 * 0.78));
+  assert.strictEqual(m.fits, false);
+  assert.ok(m.width > 643);
+});
+
+test('Tablet quer (1170 pt): Geschwindigkeitsfallen werden eigene Spalten', () => {
+  const m = lay.towerMetrics('landscape', { availWidth: 1170 });
+  assert.strictEqual(lay.SPEED_TRAPS.join(','), 'FL,I1,I2,ST');
+  assert.strictEqual(m.showSpeeds, true);
+  assert.strictEqual(m.fits, true);
+  assert.ok(m.width > lay.towerMetrics('landscape', { availWidth: 1099 }).width);
+  assert.strictEqual(lay.towerMetrics('landscape', { availWidth: 1099 }).showSpeeds, false);
+});
+
+test('„Timing groß" im Hochformat: größere Schrift und Zeilen, Chrome weg', () => {
+  const p = lay.towerMetrics('portrait');
+  const pf = lay.towerMetrics('portrait', { availWidth: 369, focus: true });
+  assert.strictEqual(pf.focus, true);
+  assert.strictEqual(pf.rowHeight, 52);
+  assert.ok(pf.font.cell > p.font.cell, 'Schrift im Fokus größer');
+  assert.strictEqual(pf.showHead, false);
+  assert.strictEqual(pf.showLegend, false);
+});
+
+test('„Timing groß" im Querformat: Breite bleibt ohne Wischen, nur Chrome verschwindet', () => {
+  const l = lay.towerMetrics('landscape', { availWidth: 828 });
+  const lf = lay.towerMetrics('landscape', { availWidth: 828, focus: true });
+  assert.strictEqual(lf.showHead, false);
+  assert.strictEqual(lf.showLegend, false);
+  assert.strictEqual(lf.rowHeight, l.rowHeight, 'Zeilenhöhe bleibt – Höhe ist im Querformat knapp');
+  assert.strictEqual(lf.font.cell, l.font.cell, 'Schrift bleibt – sonst klemmen die Zeiten in der Spalte');
+  assert.strictEqual(lf.fits, true, 'auch im Fokus ohne horizontales Wischen');
+  assert.ok(lf.width <= 828, `Fokus-Tabelle ${lf.width} pt > 828 pt`);
+  assert.strictEqual(lf.width, l.width);
+});
+
+test('towerWidth zählt Sektoren und Speed-Spalten richtig mit', () => {
+  const cols = lay.towerMetrics('portrait').columns;
+  assert.strictEqual(lay.towerWidth(cols, 3, false), 790);
+  assert.strictEqual(lay.towerWidth(cols, 4, false), 790 + cols.sec);
+  assert.strictEqual(lay.towerWidth(cols, 3, true) - lay.towerWidth(cols, 3, false), cols.speed * 4);
+  assert.strictEqual(lay.towerWidth(cols, 0, false), 790 - cols.sec * 3);
+});
+
+test('Kachel-Spalten: hoch 1, quer 2, Tablet quer 3, Fokus 1', () => {
+  assert.strictEqual(lay.cardColumns(369, 'portrait', false), 1);
+  assert.strictEqual(lay.cardColumns(828, 'landscape', false), 2);
+  assert.strictEqual(lay.cardColumns(1170, 'landscape', false), 3);
+  assert.strictEqual(lay.cardColumns(828, 'landscape', true), 1);
+  assert.strictEqual(lay.cardColumns(0, 'landscape', false), 1);
+});
+
+test('Kachel-Breite füllt die Zeile aus, ohne überzulaufen', () => {
+  for (const [avail, cols] of [[828, 2], [1170, 3], [369, 1]]) {
+    const w = lay.cardWidth(avail, cols, 8);
+    assert.ok(w * cols + 8 * (cols - 1) <= avail, `${cols} Kacheln à ${w} pt passen nicht in ${avail} pt`);
+    assert.ok(w >= 160, `Kachel mit ${w} pt zu schmal`);
+  }
+});
+
+test('Fahrer-Modal: hoch unten voll breit, quer zentriert und schmaler', () => {
+  const p = lay.sheetSize(393, 852, 'portrait');
+  assert.deepStrictEqual(p, { width: 393, maxHeight: 733, centered: false });
+  const l = lay.sheetSize(852, 393, 'landscape');
+  assert.strictEqual(l.centered, true);
+  assert.strictEqual(l.width, 528);
+  assert.strictEqual(l.maxHeight, 369);
+  assert.ok(l.width < 852 * 0.7, 'Modal im Querformat muss deutlich schmaler sein als der Bildschirm');
+});
+
+test('Sichtbare Fahrerzeilen: hoch viele, quer wenige, Fokus quer bringt eine Zeile', () => {
+  const p = lay.towerMetrics('portrait');
+  const pf = lay.towerMetrics('portrait', { availWidth: 369, focus: true });
+  const l = lay.towerMetrics('landscape', { availWidth: 828 });
+  const lf = lay.towerMetrics('landscape', { availWidth: 828, focus: true });
+  assert.strictEqual(lay.visibleRows(852, p, 200), 13, 'Hochformat: 13 Zeilen ohne Scrollen');
+  assert.strictEqual(lay.visibleRows(393, l, 130), 3, 'Querformat: 3 Zeilen ohne Scrollen');
+  assert.ok(lay.visibleRows(393, lf, 130) > lay.visibleRows(393, l, 130), 'Fokus quer: Titel weg = mehr Zeilen');
+  assert.ok(lay.visibleRows(852, pf, 140) < lay.visibleRows(852, p, 140), 'Fokus hoch: größere Zeilen = weniger Zeilen');
+  assert.strictEqual(lay.visibleRows(100, l, 90), 0);
+});
+
+test('Metriken bleiben in sinnvollen Grenzen (alle Breiten/Fokus-Kombinationen)', () => {
+  for (const o of ['portrait', 'landscape']) {
+    for (const avail of [0, 320, 643, 828, 1170, 1600]) {
+      for (const focus of [false, true]) {
+        const m = lay.towerMetrics(o, { availWidth: avail, focus });
+        for (const [k, v] of Object.entries(m.columns)) {
+          assert.ok(v > 0 && v < 400, `${o}/${avail}/focus=${focus}: Spalte ${k} = ${v}`);
+        }
+        assert.ok(m.rowHeight >= 40 && m.rowHeight <= 60, 'Zeilenhöhe außerhalb 40–60');
+        assert.ok(m.font.cell >= 11 && m.font.cell <= 18, 'Schrift außerhalb 11–18');
+        assert.ok(m.miniBar.h >= 10, 'Mini-Balken zu klein');
+      }
+    }
+  }
+});
+
+test('app.json erlaubt Hoch- und Querformat (iOS dreht mit)', () => {
+  const cfg = require('../app.json');
+  assert.strictEqual(cfg.expo.orientation, 'default');
+  assert.strictEqual(cfg.expo.ios.supportsTablet, true);
 });
 
 /* ---------------- Auswertung: wartet auf ALLE async-Prüfungen ---------------- */
