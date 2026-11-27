@@ -264,8 +264,10 @@ async function requestWithTimeout(
  */
 export const BACKUP_MAX_AGE_MS = 2 * 3600 * 1000;
 
-/** Abstand der Backup-Abfragen (Web-Spiegel). */
+/** Abstand der Backup-Abfragen (Web-Spiegel), solange er gesund ist. */
 export const BACKUP_POLL_MS = 3000;
+/** Spiegel tot (Statusseite statt Daten, Timeout, HTTP-Fehler): seltener klopfen. */
+export const BACKUP_POLL_SLOW_MS = 30000;
 
 /**
  * Mindestabstand zwischen zwei UI-Benachrichtigungen. Der Feed liefert während
@@ -276,16 +278,47 @@ export const BACKUP_POLL_MS = 3000;
 export const EMIT_MIN_INTERVAL_MS = 200;
 
 /**
- * Verbindungsversuche, bevor die Ausweichroute endgültig übernimmt.
- * Früher: 6 Versuche mit bis zu 8 s Pause ⇒ im Fehlerfall ~31 s ohne Daten.
- * Jetzt: 4 Versuche mit 600/1200/1800/2400 ms ⇒ ~6 s, und das Backup läuft
- * währenddessen sowieso schon ('warm').
+ * Schnelle Phase des Verbindungsaufbaus: 4 Versuche mit 600/1200/1800/2400 ms
+ * (≈ 6 s). Danach wird **nicht aufgegeben**, sondern dauerhaft alle 15 s weiter
+ * probiert – der Feed weist einzelne Netze/CGNAT-Adressen gelegentlich ab und
+ * kommt wenig später doch durch. Früher war nach der Leiter Schluss: die App
+ * stand dann für den Rest der Session auf „Fehler", obwohl ein Versuch gereicht
+ * hätte.
  */
 export const MAX_CONNECT_ATTEMPTS = 4;
+/** Takt der dauerhaften Neuversuche nach der schnellen Phase. */
+export const SLOW_RETRY_MS = 15_000;
+
+/**
+ * Harte Grenze für EINEN Verbindungsaufbau (negotiate + WebSocket-Handshake).
+ * Ohne sie hing ein einziger stecken gebliebener Handshake die ganze Schleife
+ * auf: keine weiteren Versuche, keine Daten, keine Meldung – genau das
+ * „ich warte und es kommt nichts" auf dem iPhone.
+ */
+export const WS_CONNECT_TIMEOUT_MS = 15_000;
 
 /** Wartezeit zwischen zwei Verbindungsversuchen (attempt zählt ab 1). */
 export function retryDelayMs(attempt: number): number {
   return Math.min(600 * Math.max(1, attempt), 2400);
+}
+
+/** Pause nach Versuch Nr. `attempt`: erst schnell, dann dauerhaft 15 s. */
+export function connectDelayMs(attempt: number): number {
+  return attempt <= MAX_CONNECT_ATTEMPTS ? retryDelayMs(attempt) : SLOW_RETRY_MS;
+}
+
+/** Ab zwei Fehlversuchen gilt der Spiegel als tot ⇒ nur noch alle 30 s fragen. */
+export function backupPollMs(failures: number): number {
+  return failures >= 2 ? BACKUP_POLL_SLOW_MS : BACKUP_POLL_MS;
+}
+
+/**
+ * Zwei Ursachen in EINER Zeile melden, statt sich gegenseitig zu überschreiben.
+ * Sonst stand da nur „Fallback: Unexpected token '<' …" und die eigentliche
+ * Ursache (Feed weist ab) verschwand.
+ */
+export function composeDetail(direct: string, backup: string): string {
+  return [direct, backup].filter(Boolean).join(' · ');
 }
 
 /** Darf jetzt gezeichnet werden, oder wird der Stand gebündelt? */
@@ -363,6 +396,16 @@ export class LiveTimingClient {
   backupMode: BackupMode = 'aus';
   /** Lage der Ausweichroute, ohne den Status der Direktverbindung zu ändern. */
   backupDetail = '';
+  /** Meldung der Direktverbindung (getrennt gehalten, dann zusammen angezeigt). */
+  directDetail = '';
+  /** Zahl der Verbindungsversuche seit dem Start – für die Diagnoseanzeige. */
+  attempts = 0;
+  /** Letzter Fehler des Direktfeeds im Wortlaut. */
+  lastError = '';
+  /** Spiegel liefert keine Daten (Statusseite/offline) ⇒ langsamerer Takt. */
+  mirrorDown = false;
+  /** Aufeinanderfolgende Fehlversuche des Spiegels. */
+  backupFailures = 0;
   /**
    * Vom Live-Tab gesetzt: solange er offen ist, darf die automatische
    * Fenster-Verwaltung die Verbindung nicht beenden (sonst würde sie genau dann
@@ -377,6 +420,7 @@ export class LiveTimingClient {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private fallbackTimer: ReturnType<typeof setInterval> | null = null;
+  private backupPollMs = BACKUP_POLL_MS;
   private stopRequested = true;
   private cookie = '';
   /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
@@ -433,6 +477,9 @@ export class LiveTimingClient {
   async start(reason = 'manuell'): Promise<void> {
     if (this.connected || this.connecting) return;
     this.stopRequested = false;
+    this.attempts = 0;
+    this.directDetail = '';
+    this.lastError = '';
     this.setPartial({ connecting: true, status: 'verbinde', detail: reason, blocked: false });
     // Nicht erst warten, bis die Direktverbindung steht: der Spiegel liefert
     // innerhalb von ~1 s einen kompletten Stand und verschwindet wieder, sobald
@@ -455,6 +502,10 @@ export class LiveTimingClient {
       /* ignorieren */
     }
     this.ws = null;
+    this.attempts = 0;
+    this.directDetail = '';
+    this.lastError = '';
+    this.blocked = false;
     this.setPartial({
       connected: false,
       connecting: false,
@@ -474,41 +525,56 @@ export class LiveTimingClient {
   }
 
   private async connectLoop(): Promise<void> {
-    let attempt = 0;
-    while (!this.stopRequested && attempt < MAX_CONNECT_ATTEMPTS) {
+    while (!this.stopRequested) {
+      this.attempts += 1;
+      const attempt = this.attempts;
       try {
-        const ok = await this.connectOnce(WS_URL_VARIANTS[attempt % WS_URL_VARIANTS.length]);
+        const ok = await this.connectOnce(WS_URL_VARIANTS[(attempt - 1) % WS_URL_VARIANTS.length]);
         if (ok) {
+          this.directDetail = '';
+          this.lastError = '';
           return; // läuft – die Watchdog übernimmt
         }
       } catch (e: any) {
         const msg = String(e?.message ?? e);
-        // CloudFront/ALB weist Rechenzentrums-IPs mit 403 ab – dann ist der
-        // direkte Weg grundsätzlich versperrt und wir wechseln die Route.
-        if (/403|Forbidden|blocked/i.test(msg)) {
-          this.setPartial({
-            connecting: false,
-            status: 'blockiert',
-            blocked: true,
-            detail: 'Feed weist diese Verbindung ab (403)',
-          });
+        this.lastError = msg.slice(0, 140);
+        const abgewiesen = /403|Forbidden|blocked/i.test(msg);
+        if (abgewiesen) {
+          this.blocked = true;
+          // Ausweichroute wird Hauptquelle – aufgegeben wird der Direktweg aber
+          // NICHT: CloudFront-403er kommen und gehen (CGNAT, Netzwechsel, WLAN).
           this.startBackup('primary');
-          return;
         }
-        this.setPartial({ connecting: true, status: 'verbinde', detail: msg.slice(0, 80) });
+        this.directDetail =
+          attempt <= MAX_CONNECT_ATTEMPTS
+            ? `Verbinde mit dem F1-Feed (${attempt}. Versuch)`
+            : `F1-Feed antwortet nicht${
+                abgewiesen ? ' (403 – dieses Netz wird abgewiesen)' : ''
+              } · Versuch ${attempt}, alle ${Math.round(SLOW_RETRY_MS / 1000)} s neu`;        // Ehrlich, aber ruhig: schnelle Phase = „verbinde", danach „fehler" –
+        // die Versuche laufen im Hintergrund weiter, die Meldung ändert sich
+        // nur noch alle 15 s (vorher flackerte sie im 3-s-Takt der Abfrage).
+        this.setPartial({
+          connected: false,
+          connecting: true,
+          status: attempt <= MAX_CONNECT_ATTEMPTS ? 'verbinde' : 'fehler',
+        });
+        this.composeAndUpdate();
       }
-      attempt += 1;
-      await new Promise((r) => setTimeout(r, retryDelayMs(attempt)));
+      if (this.stopRequested) return;
+      await new Promise((r) => setTimeout(r, connectDelayMs(attempt)));
     }
-    if (!this.stopRequested) {
-      this.setPartial({
-        connected: false,
-        connecting: false,
-        status: 'fehler',
-        detail: 'Verbindung fehlgeschlagen',
-      });
-      this.startBackup('primary');
-    }
+  }
+
+  /** Direkt- und Backup-Meldung zu EINER Zeile zusammenfassen (nur bei Änderung). */
+  private composeAndUpdate(): void {
+    const text = composeDetail(this.directDetail, this.backupDetail);
+    if (this.detail === text) return;
+    this.setPartial({ detail: text });
+  }
+
+  /** Liegen schon echte Daten vor – aus welcher Quelle auch immer? */
+  private hasData(): boolean {
+    return this.messages > 0 || !!this.pitwallSnapshot || !!this.serverSnapshot;
   }
 
   private async negotiate(): Promise<{ token: string; cookie: string; hubUrl: string }> {
@@ -528,7 +594,7 @@ export class LiveTimingClient {
             'Access-Control-Request-Headers': 'content-type',
           },
         },
-        6000,
+        4000,
       );
       cookie = stickyFromHeaders(pre.headers);
     } catch {
@@ -549,7 +615,7 @@ export class LiveTimingClient {
         },
         body: '',
       },
-      8000,
+      6000,
     );
     if (!res.ok) {
       if (res.status === 403) throw new Error('HTTP 403 blocked');
@@ -569,10 +635,35 @@ export class LiveTimingClient {
       let settled = false;
       let handshakeDone = false;
 
+      // Wächter: beendet einen Versuch, der weder öffnet noch fehlschlägt.
+      const guard = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          this.ws?.close();
+        } catch {
+          /* ignorieren */
+        }
+        this.ws = null;
+        reject(
+          new Error(
+            `Zeitüberschreitung beim Verbindungsaufbau (${Math.round(WS_CONNECT_TIMEOUT_MS / 1000)} s)`,
+          ),
+        );
+      }, WS_CONNECT_TIMEOUT_MS);
+
+      /** Genau einmal auflösen/ablehnen und den Wächter entschärfen. */
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(guard);
+        fn();
+      };
+
       const open = async () => {
         try {
           const { token, cookie } = await this.negotiate();
-          if (this.stopRequested) return resolve(false);
+          if (this.stopRequested) return settle(() => resolve(false));
           const url = `${WS_URL}${suffix}${encodeURIComponent(token)}`;
           // React Native erlaubt hier einen dritten Parameter mit Headern –
           // die Standard-Typdefinition kennt ihn nicht, deshalb der Cast.
@@ -627,10 +718,7 @@ export class LiveTimingClient {
                 });
                 this.startPing();
                 this.startWatchdog();
-                if (!settled) {
-                  settled = true;
-                  resolve(true);
-                }
+                settle(() => resolve(true));
                 continue;
               }
               try {
@@ -642,9 +730,7 @@ export class LiveTimingClient {
           };
 
           ws.onerror = (event: any) => {
-            if (settled) return;
-            settled = true;
-            reject(new Error(`WebSocket-Fehler ${event?.message ?? ''}`.trim()));
+            settle(() => reject(new Error(`WebSocket-Fehler ${event?.message ?? ''}`.trim())));
           };
 
           ws.onclose = (event: any) => {
@@ -654,8 +740,7 @@ export class LiveTimingClient {
             this.connecting = false;
             if (this.pingTimer) clearInterval(this.pingTimer);
             if (!settled) {
-              settled = true;
-              reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120)));
+              settle(() => reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120))));
             } else if (!this.stopRequested) {
               this.setPartial({ status: 'verbinde', connecting: true, detail: 'Verbindung verloren' });
               // Datenfluss halten, während neu verbunden wird
@@ -666,10 +751,7 @@ export class LiveTimingClient {
             }
           };
         } catch (e) {
-          if (!settled) {
-            settled = true;
-            reject(e);
-          }
+          settle(() => reject(e));
         }
       };
 
@@ -726,48 +808,97 @@ export class LiveTimingClient {
     this.backupMode = mode;
     if (mode === 'primary') this.mode = 'fallback';
     if (this.fallbackTimer) return;
-
-    const poll = async () => {
-      if (this.stopRequested || !this.fallbackUrl) return;
-      const warm = this.backupMode === 'warm';
-      let httpOk = false;
-      let snap: any = null;
-      try {
-        const res = await requestWithTimeout(
-          this.fallbackUrl,
-          {
-            headers: {
-              Accept: 'application/json',
-              'User-Agent': 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)',
-            },
-          },
-          warm ? 8000 : 12000,
-        );
-        httpOk = res.ok;
-        if (res.ok) snap = await res.json();
-      } catch (e: any) {
-        const text = String(e?.message ?? e).slice(0, 60);
-        if (warm) this.backupDetail = `Backup: ${text}`;
-        else this.setPartial({ detail: `Fallback: ${text}` });
-        return;
-      }
-
-      if (!httpOk) {
-        if (warm) this.backupDetail = 'Backup: keine gültige Antwort';
-        else this.setPartial({ detail: 'Fallback: HTTP-Fehler' });
-        return;
-      }
-      this.applyServerSnapshot(snap, this.backupMode);
-      if (warm) {
-        // Im Warmstart darf ein unbrauchbarer Spiegel den Status der noch
-        // laufenden Direktverhandlung nicht überschreiben – nur Vormerkung.
-        this.backupDetail = `Backup: ${backupFreshness(snap).reason}`;
-      }
-    };
-
-    void poll();
-    this.fallbackTimer = setInterval(poll, BACKUP_POLL_MS);
+    this.backupPollMs = backupPollMs(this.backupFailures);
+    void this.pollBackup();
+    this.fallbackTimer = setInterval(() => void this.pollBackup(), this.backupPollMs);
     this.emit();
+  }
+
+  /**
+   * Ausweichroute an den aktuellen Zustand anpassen. Nötig, weil die Einstellung
+   * „Backup über Webspace" erst aus dem Gerätespeicher gelesen wird, der Live-Tab
+   * die Verbindung aber schon beim Öffnen startet – ohne das bliebe die
+   * Ausweichroute aus, obwohl sie eingeschaltet ist.
+   */
+  syncBackupRoute(): void {
+    if (this.stopRequested) return;
+    if (!this.fallbackUrl) {
+      if (this.backupMode !== 'aus') this.stopBackup();
+      return;
+    }
+    if (this.backupMode === 'aus' && !this.hasData()) this.startBackup('warm');
+  }
+
+  /**
+   * Eine Abfrage des Spiegels. Unterscheidet drei Fälle, die früher alle in
+   * derselben kryptischen Meldung landeten:
+   *  · Spiegel tot/Statusseite/HTTP-Fehler  → `mirrorDown`, Takt auf 30 s
+   *  · Spiegel lebt, Daten zu alt/fremd     → Frischeprüfung (backupDecision)
+   *  · Spiegel lebt, Daten brauchbar        → übernehmen
+   */
+  private async pollBackup(): Promise<void> {
+    if (this.stopRequested || !this.fallbackUrl) return;
+    const warm = this.backupMode === 'warm';
+    let res: any;
+    try {
+      res = await requestWithTimeout(
+        this.fallbackUrl,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)',
+          },
+        },
+        warm ? 8000 : 12000,
+      );
+    } catch (e: any) {
+      this.noteBackupFailure(`Spiegel nicht erreichbar (${String(e?.message ?? e).slice(0, 40)})`);
+      return;
+    }
+    if (!res.ok) {
+      this.noteBackupFailure(`Spiegel antwortet mit HTTP ${res.status}`);
+      return;
+    }
+    let snap: any;
+    try {
+      snap = await res.json();
+    } catch {
+      // Der Webspace liefert eine HTML-Statusseite, wenn der Tunnel zum
+      // Heimserver steht – das ist eine klare Ansage, kein JSON-Fehler.
+      this.noteBackupFailure('Spiegel offline (Pitwall am Heimserver läuft nicht)');
+      return;
+    }
+    this.backupFailures = 0;
+    this.mirrorDown = false;
+    if (this.backupDetail) {
+      this.backupDetail = '';
+      this.composeAndUpdate();
+    }
+    this.rescheduleBackup(backupPollMs(0));
+    this.applyServerSnapshot(snap, this.backupMode);
+    if (warm && !this.pitwallSnapshot) {
+      // Im Warmstart darf ein unbrauchbarer Spiegel den Status der laufenden
+      // Direktverhandlung nicht überschreiben – nur Vormerkung.
+      this.backupDetail = `Backup: ${backupFreshness(snap).reason} – nicht übernommen`;
+      this.composeAndUpdate();
+    }
+  }
+
+  private noteBackupFailure(text: string): void {
+    this.backupFailures += 1;
+    this.mirrorDown = this.backupFailures >= 2;
+    this.rescheduleBackup(backupPollMs(this.backupFailures));
+    if (this.backupDetail === text) return; // Meldung steht schon – nicht flackern
+    this.backupDetail = text;
+    this.composeAndUpdate();
+  }
+
+  /** Abfragetakt anpassen (3 s gesund / 30 s tot) ohne Doppel-Timer. */
+  private rescheduleBackup(ms: number): void {
+    if (!this.fallbackTimer || this.backupPollMs === ms) return;
+    clearInterval(this.fallbackTimer);
+    this.backupPollMs = ms;
+    this.fallbackTimer = setInterval(() => void this.pollBackup(), ms);
   }
 
   /** Backup-Abfragen beenden und den gemerkten Stand verwerfen. */
@@ -881,6 +1012,9 @@ export class LiveTimingClient {
     if (!DIRECT_SWITCH_TOPICS.includes(topic)) return;
     this.stopBackup();
     this.mode = 'direct';
+    this.directDetail = '';
+    this.lastError = '';
+    this.blocked = false;
     this.setPartial({
       connected: true,
       connecting: false,

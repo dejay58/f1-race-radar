@@ -209,6 +209,14 @@ export function useAppState(): AppState {
     settings.liveTrailMin,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Ausweichroute: URL folgt der Einstellung – sofort und unabhängig vom
+  // Kalenderstand, damit der Live-Tab sie auch beim Öffnen direkt nach dem
+  // App-Start nutzen kann (früher erst nach dem ersten Fenster-Durchlauf).
+  useEffect(() => {
+    liveClient.fallbackUrl = settings.useFallbackServer ? FALLBACK_LIVE_URL : null;
+    liveClient.syncBackupRoute();
+  }, [settings.useFallbackServer]);
+
   // Automatisch verbinden / trennen
   useEffect(() => {
     if (!ready) return;

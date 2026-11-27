@@ -363,9 +363,23 @@ await asyncTest('Katar: Qualifying und Rennen werden ServusTV zugeordnet – nic
 });
 
 await asyncTest('kalender.php liefert denselben Kalender wie die API direkt', async () => {
-  const res = await fetch('https://radarf1.dronepix.at/kalender.php?season=2026');
-  assert.strictEqual(res.status, 200);
-  const json = await res.json();
+  // Live-Endpunkt: bis zu vier Versuche – ein einzelner Netzwerk-Ausrutscher im
+  // Testlauf ist kein Codefehler (27.11.2026 beobachtet: „fetch failed" im 1. Anlauf).
+  let json = null;
+  let lastErr = null;
+  for (let i = 0; i < 4; i += 1) {
+    try {
+      const res = await fetch('https://radarf1.dronepix.at/kalender.php?season=2026');
+      assert.strictEqual(res.status, 200);
+      json = await res.json();
+      if (json?.MRData?.RaceTable?.Races?.length) break;
+      lastErr = new Error('keine Rennen in der Antwort');
+    } catch (e) {
+      lastErr = e;
+    }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  assert.ok(json, `kalender.php nicht nutzbar: ${lastErr && lastErr.message}`);
   const races = json?.MRData?.RaceTable?.Races ?? [];
   assert.strictEqual(races.length, 23, `Rennen: ${races.length}`);
   const vegas = races.find((r) => r.raceName.includes('Las Vegas'));
@@ -1124,6 +1138,48 @@ test('retryDelayMs + Versuchszahl: ~6 s statt ~31 s bis zur Ausweichroute', () =
   assert.strictEqual(lt.retryDelayMs(0), 600, 'kein 0-ms-Kreis');
   const total = [1, 2, 3, 4].reduce((a, i) => a + lt.retryDelayMs(i), 0);
   assert.ok(total <= 6000, `Summe der Wartezeiten ${total} ms`);
+});
+
+test('connectDelayMs: nach der schnellen Phase wird dauerhaft weiter probiert', () => {
+  assert.deepStrictEqual([1, 2, 3, 4].map((a) => lt.connectDelayMs(a)), [600, 1200, 1800, 2400]);
+  assert.strictEqual(lt.connectDelayMs(5), lt.SLOW_RETRY_MS, 'ab Versuch 5 alle 15 s');
+  assert.strictEqual(lt.connectDelayMs(500), lt.SLOW_RETRY_MS, 'kein Aufschaukeln, kein Aufgeben');
+  assert.strictEqual(lt.SLOW_RETRY_MS, 15000);
+});
+
+test('backupPollMs: toter Spiegel wird nur noch alle 30 s gefragt', () => {
+  assert.strictEqual(lt.backupPollMs(0), 3000);
+  assert.strictEqual(lt.backupPollMs(1), 3000, 'ein Fehlversuch darf nicht sofort drosseln');
+  assert.strictEqual(lt.backupPollMs(2), 30000);
+  assert.strictEqual(lt.backupPollMs(20), 30000);
+  assert.strictEqual(lt.BACKUP_POLL_SLOW_MS, 30000);
+});
+
+test('composeDetail: beide Ursachen in einer Zeile, keine Überschreiber', () => {
+  assert.strictEqual(lt.composeDetail('Feed 403', 'Spiegel offline'), 'Feed 403 · Spiegel offline');
+  assert.strictEqual(lt.composeDetail('Feed 403', ''), 'Feed 403');
+  assert.strictEqual(lt.composeDetail('', 'Spiegel offline'), 'Spiegel offline');
+  assert.strictEqual(lt.composeDetail('', ''), '');
+});
+
+test('Klient: toter Spiegel wird als solcher gemeldet, gedrosselt und flackert nicht', () => {
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = 'https://ki.dronepix.at/F1Pitwall/api/state';
+  c.directDetail = 'F1-Feed antwortet nicht (403)';
+  c.detail = c.directDetail;
+  c.noteBackupFailure('Spiegel offline (Statusseite statt Daten)');
+  assert.strictEqual(c.backupFailures, 1);
+  assert.strictEqual(c.mirrorDown, false, 'ein Fehlversuch heißt noch nicht „tot"');
+  assert.ok(/403/.test(c.detail), `Feed-Ursache verschwunden: ${c.detail}`);
+  assert.ok(/Spiegel offline/.test(c.detail), `Spiegel-Ursache fehlt: ${c.detail}`);
+  assert.ok(c.detail.length < 160, `Meldung zu lang (${c.detail.length})`);
+  c.noteBackupFailure('Spiegel offline (Statusseite statt Daten)');
+  assert.strictEqual(c.backupFailures, 2);
+  assert.strictEqual(c.mirrorDown, true, 'zwei Fehlversuche = Spiegel tot');
+  assert.strictEqual(lt.backupPollMs(c.backupFailures), 30000);
+  const vorher = c.detail;
+  c.noteBackupFailure('Spiegel offline (Statusseite statt Daten)');
+  assert.strictEqual(c.detail, vorher, 'dieselbe Meldung darf nicht neu gesetzt werden (Flackern)');
 });
 
 test('shouldFlush: höchstens 5 UI-Updates pro Sekunde, Nachlieferung garantiert', () => {

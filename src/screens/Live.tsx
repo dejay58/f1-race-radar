@@ -152,6 +152,9 @@ export function LiveScreen({ state }: { state: AppState }) {
    */
   useEffect(() => {
     liveClient.keepAlive = true;
+    // Ausweichroute scharf schalten, falls die Einstellung erst nach dem
+    // Verbindungsaufbau aus dem Gerätespeicher kam.
+    liveClient.syncBackupRoute();
     if (!demoRef.current && !liveClient.connected && !liveClient.connecting) {
       state.setLiveConnected(true);
     }
@@ -399,6 +402,7 @@ export function LiveScreen({ state }: { state: AppState }) {
     status: (
       <CardShell key="status" id="status" title="Verbindung" sortMode={sortMode} onUp={() => move('status', -1)} onDown={() => move('status', 1)}>
         <StatusCard s={view} />
+        <LiveDiagnose />
       </CardShell>
     ),
     settings: demo ? null : (
@@ -588,6 +592,30 @@ export function LiveScreen({ state }: { state: AppState }) {
   );
 }
 
+/**
+ * Diagnosezeilen direkt aus dem Feed-Klienten. Absichtlich sichtbar: Wenn die
+ * Tabelle leer bleibt, steht hier in einem Satz, WORAN es liegt (Feed weist ab,
+ * Spiegel offline, noch im Aufbau) – per Screenshot meldbar, ohne raten zu müssen.
+ */
+function LiveDiagnose() {
+  const c = liveClient;
+  const lines = [
+    `Zustand: ${c.status} · Route: ${c.mode === 'fallback' ? 'Spiegel' : 'direkt'} · Backup: ${c.backupMode}`,
+    `Versuche: ${c.attempts} · Meldungen: ${c.messages} · Kanäle: ${Object.keys(c.topics).length}`,
+    `Feed-Fehler: ${c.lastError || '–'}`,
+    `Spiegel: ${!c.fallbackUrl ? 'ausgeschaltet' : c.mirrorDown ? 'offline/nicht nutzbar' : 'eingeschaltet'}`,
+  ];
+  return (
+    <View style={styles.diagBox}>
+      {lines.map((l, i) => (
+        <Text key={i} style={styles.diagLine} numberOfLines={2}>
+          {l}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
 function flagBg(cls: string): string {
   switch (cls) {
     case 'green':
@@ -665,6 +693,14 @@ const styles = StyleSheet.create({
   },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md },
   btnRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  diagBox: {
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSoft,
+    gap: 2,
+  },
+  diagLine: { color: colors.textFaint, fontSize: 10.5, lineHeight: 14 },
   infoCard: { backgroundColor: colors.bgElevated, borderColor: colors.border },
   infoTitle: { color: colors.text, fontSize: fonts.body, fontWeight: '700', marginBottom: spacing.sm },
   infoText: { color: colors.textDim, fontSize: fonts.small, lineHeight: 20, marginBottom: spacing.sm },

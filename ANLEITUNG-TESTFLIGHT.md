@@ -15,6 +15,24 @@ Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 13** · Expo SDK 58
 | **Ton** | 7 Erinnerungstöne mit Vorschau: Systemton, Ping, Boxentafel, Glockenspiel, Start-Horn, Motorengeräusch, **Vorbeifahrt/Doppler (Standard)** |
 | **Einstellungen** | Vorlaufzeiten, Senderfilter, Testmitteilung, Status, „Eingeplant im Gerät" |
 
+### Neu (noch nicht in TestFlight – kommt mit dem nächsten Build): stabile Fehleranzeige
+
+Gemeldet am 27.11.2026: *„wenn ich auf Live klicke kommt lange nix, oben links steht im 5-s-Takt FEHLER"*.
+Zwei unabhängige Ursachen, beide belegt und behoben:
+
+| Vorher | Jetzt |
+|---|---|
+| Der Spiegel antwortet bei **ausgeschaltetem Heimserver** mit `HTTP 200` und einer **HTML-Statusseite** statt JSON. Die App versuchte sie zu lesen, scheiterte und überschrieb damit alle 3 s die eigentliche Meldung ⇒ **flackernde FEHLER-Anzeige** | die Statusseite wird als das erkannt, was sie ist: *„Spiegel offline (Pitwall am Heimserver läuft nicht)"*; nach 2 Fehlversuchen wird nur noch **alle 30 s** statt alle 3 s gefragt; dieselbe Meldung wird nie zweimal gesetzt |
+| Zwei Ursachen konkurrierten um dieselbe Anzeigezeile – wer zuletzt schrieb, gewann | beide Ursachen stehen in **einer** Zeile: *„F1-Feed antwortet nicht (403 …) · Spiegel offline (…)"* |
+| Nach **4 erfolglosen Versuchen gab die App auf** – für den Rest der Session blieb FEHLER stehen, auch wenn das Netz wieder ging | die App probiert dauerhaft weiter: 4 schnelle Versuche (0,6–2,4 s), danach **alle 15 s** |
+| Ein **stecken gebliebener Verbindungsaufbau** blockierte die ganze Schleife – kein Neuversuch, keine Meldung, nur Warten | harte Grenze von **15 s pro Versuch** (gemessen: Abbruch bei +20 s, neuer Versuch sofort danach) |
+
+Neu in der Kachel **Verbindung**: eine Diagnosezeile mit Zustand, Route, Versuchszahl, Feed-Fehler und
+Spiegel-Lage. Bleibt die Tabelle leer, sagt die App dort in einem Satz warum – screenshotbar, ohne Rätselraten.
+
+**Wichtig:** Die Ausweichroute kann nur liefern, was der **Pitwall-Heimserver** eingespeist hat. Ist er aus,
+hat auch der Spiegel nichts – dann kommt die Tabelle ausschließlich aus dem offiziellen Feed.
+
 ### Neu ab Build 13: Live-Daten sofort statt nach Sekunden
 
 Gemessen und behoben – vier Bremsen kosteten zusammen bis zu einer halben Minute:
@@ -148,6 +166,9 @@ Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone 
 | Live-Timing leer außerhalb einer Session | Der Feed sendet nur während Sessions; gezeigt wird dann der letzte Stand bzw. der Spiegel. Zum Ausprobieren der Tabelle: *Live → Demo ansehen* |
 | App dreht nicht ins Querformat | Querformat gibt es erst ab **Build 12** (Info.plist wird beim Bauen geschrieben). In TestFlight prüfen, ob „1.0.0 (13)" installiert ist |
 | Live-Daten kommen verzögert | Ab **Build 13** behoben (Warmstart, paralleles Laden, 5 Updates/s). Prüfen, ob Build 13 installiert ist: TestFlight → „1.0.0 (13)" |
+| Pille wechselt im Sekundentakt auf FEHLER | Behoben im nächsten Build (Meldung wird nur noch bei Änderung gesetzt, Spiegel wird bei Ausfall nur alle 30 s gefragt). Kachel **Verbindung** → Diagnosezeile zeigt die Ursache |
+| „Spiegel offline" in der Diagnosezeile | Kein App-Fehler: der **Pitwall-Heimserver läuft nicht**. Am Heim-PC *start-online.bat* starten bzw. in Pitwall den Button **„Online-Zugang"** drücken – danach liefert `ki.dronepix.at/F1Pitwall` wieder Daten |
+| „F1-Feed antwortet nicht (403)" | Das aktuelle Netz wird vom F1-Dienst abgewiesen (Mobilfunk-/Firmen-IP). Anderes Netz (WLAN ↔ LTE) probieren; die App versucht es automatisch alle 15 s weiter |
 | Build-Fehler „credentials" | Signaturdateien fehlen (siehe Weg A) – `credentials.json` + `credentials/` vom Betreiber holen. **Nicht** einfach `credentialsSource: local` entfernen (Zertifikats-Limit im Team!) |
 | Build-Fehler „Signing certificate … is not valid for code signing" | Das Zertifikat wurde im Apple-Konto widerrufen. Prüfung/Neuausstellung: `python3 /home/user/asc_cert_check.py --fix` (liegt beim Betreiber, nicht im Zip); danach neu bauen |
 | Uhrzeit stimmt nicht | Die App rechnet fest in Wiener Zeit (inkl. Sommer-/Winterzeit), unabhängig von der iPhone-Zeitzone |
@@ -159,10 +180,10 @@ Die Einstellungen, Erinnerungen und der gespeicherte Kalender bleiben am iPhone 
 - **Kalender:** `api.jolpi.ca` (öffentlich, kein Schlüssel nötig). Zweite Quelle: `radarf1.dronepix.at/kalender.php?season=2026`.
 - **WM-Stand:** `api.jolpi.ca` bzw. Spiegel `radarf1.dronepix.at/kalender.php?standings=driverStandings|constructorStandings` (30 min Zwischenspeicher). Jahreswechsel wird automatisch erkannt, Pull-to-refresh im Live-Tab.
 - **Streckenwetter:** offizieller F1-Feed, sobald eine Session läuft; bis dahin Open-Meteo als Ausweichquelle (mit Quellen-Kennzeichnung, Stationsdruck). Der letzte Stand jeder Session bleibt im Gerätespeicher, damit die Kachel beim Öffnen sofort gefüllt ist.
-- **Pitwall-Ausweichroute:** `ki.dronepix.at/F1Pitwall/api/state` – ab Build 13 **schon während des Verbindungsaufbaus** (Warmstart, alle 3 s) und danach nur, solange die direkte Verbindung keine Daten liefert; der Stand darf höchstens 2 Stunden alt sein und muss zur erwarteten Session passen. Sobald der offizielle Feed `DriverList`/`TimingData`/`SessionInfo` schickt, übernimmt er wieder.
+- **Pitwall-Ausweichroute:** `ki.dronepix.at/F1Pitwall/api/state` – ab Build 13 **schon während des Verbindungsaufbaus** (Warmstart, alle 3 s) und danach nur, solange die direkte Verbindung keine Daten liefert; der Stand darf höchstens 2 Stunden alt sein und muss zur erwarteten Session passen. Sobald der offizielle Feed `DriverList`/`TimingData`/`SessionInfo` schickt, übernimmt er wieder. **Achtung:** Antwortet die Adresse mit einer HTML-Statusseite statt JSON, läuft der Pitwall-Heimserver nicht – die App erkennt das, meldet „Spiegel offline" und drosselt auf alle 30 s.
 - **TV-Programm:** `radarf1.dronepix.at/epg.php` – liest tvheute.at (ORF 1, ServusTV), 8 Tage im Voraus, 12 h Zwischenspeicher.
 - **Live-Timing:** `livetiming.formula1.com` (SignalR Core), direkt vom iPhone. Ausweichroute: `radarf1.dronepix.at/api/live` (Ihr Windows-Server), nur falls die direkte Verbindung scheitert.
 - **Erinnerungen:** ausschließlich lokale iOS-Mitteilungen – funktionieren auch ohne Netz und im Flugmodus.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**138 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**142 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
