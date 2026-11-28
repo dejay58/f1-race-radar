@@ -1758,3 +1758,22 @@ Promise.all(pending).then(() => {
     process.exit(1);
   }
 });
+
+test('Delta-Marke _deleted entfernt den Eintrag wirklich', () => {
+  const c = new lt.LiveTimingClient();
+  c.apply('TimingData', { Lines: { '1': { Position: '1' }, '99': { Position: '20' } } });
+  c.apply('TimingData', { Lines: { _deleted: ['99'], '1': { Position: '1', NumberOfLaps: 3 } } });
+  const lines = c.topics.TimingData.Lines;
+  assert.strictEqual(lines['99'], undefined, 'gelöschtes Auto muss weg sein');
+  assert.strictEqual(lines['1'].NumberOfLaps, 3, 'übrige Änderungen bleiben');
+  assert.strictEqual(lines._deleted, undefined, 'die Marke selbst ist kein Datenfeld');
+});
+
+test('Ohne _deleted wird ganz normal zusammengeführt', () => {
+  const c = new lt.LiveTimingClient();
+  c.apply('TimingData', { Lines: { '1': { Position: '1', Sectors: [{ CurrentValue: '24.1' }] } } });
+  c.apply('TimingData', { Lines: { '1': { Position: '2' } } });
+  const eins = c.topics.TimingData.Lines['1'];
+  assert.strictEqual(eins.Position, '2');
+  assert.ok(Array.isArray(eins.Sectors), 'Bestand bleibt erhalten');
+});

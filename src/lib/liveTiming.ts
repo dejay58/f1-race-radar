@@ -179,6 +179,17 @@ function deepMerge(target: any, patch: any): any {
   if (isPlainObject(patch)) {
     const base = isPlainObject(target) ? { ...target } : {};
     for (const key of Object.keys(patch)) {
+      // F1 kennzeichnet Löschungen mit `_deleted: [Schlüssel, …]` – und zwar
+      // AUF JEDER EBENE (z. B. TimingData.Lines._deleted). Ohne diese Auswertung
+      // blieben aufgegebene Autos in der Tabelle stehen und die Marke selbst
+      // tauchte als Datenfeld auf.
+      if (key === '_deleted') {
+        if (Array.isArray(patch[key])) {
+          for (const schluessel of patch[key] as any[]) delete base[String(schluessel)];
+        }
+        delete base._deleted;
+        continue;
+      }
       base[key] = key in base ? deepMerge(base[key], patch[key]) : patch[key];
     }
     return base;
