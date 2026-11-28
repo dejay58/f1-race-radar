@@ -1,6 +1,6 @@
 # F1 Race Radar – Anleitung für TestFlight (iPhone)
 
-Stand: 27.11.2026 · App-Version 1.0.0 · **TestFlight-Build 14** · Expo SDK 58 · geprüft mit **148 automatischen Tests**
+Stand: 28.11.2026 · App-Version 1.0.0 · **TestFlight-Build 14** + Funk-Update vom 28.11.2026 · Expo SDK 58 · geprüft mit **155 automatischen Tests**
 
 ---
 
@@ -28,7 +28,8 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Laufzeit-Version | **`1.0.0`** – Politik `appVersion` |
 | Startverzögerung | **0 ms** (`EXUpdatesLaunchWaitMs = 0`) – OTA macht den Start **nicht** langsamer |
 | Kosten | im Free-Plan enthalten (1.000 „aktive Installationen"/Monat) |
-| Erstes Update | veröffentlicht 27.11.2026 22:36 Wiener Zeit, Kennung `01a21ef0-562f-72d3-…`, Commit `eb8ad00` |
+| Update 1 | 27.11.2026 22:36 Wiener Zeit · `01a21ef0-562f-72d3-…` · Commit `eb8ad00` · derselbe Code wie Build 14 (Leitungstest) |
+| Update 2 | **28.11.2026 12:36 Wiener Zeit** · `01a221f1-126f-73b4-…` · Commit `33c9a31` · **Strecken­karten-Fix** – erstmals eine echte Änderung ohne neuen Build |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -56,6 +57,35 @@ EXPO_TOKEN=… npx eas update --branch preview --environment production --messag
 
 Zurückholen, falls ein Update nicht gefällt: `npx eas update:roll-back-to-embedded --branch preview`
 – dann läuft wieder die Fassung aus dem Build.
+
+### Neu per Funk-Update vom 28.11.2026: Streckenkarte
+
+Die erste Änderung, die **ohne neuen Build** aufs Gerät kam – Kanal `preview`,
+Laufzeit-Version `1.0.0`, Commit `33c9a31`.
+
+**Was war:** Die Streckenkarte bekam ihre Daten aus zwei Quellen. Der offizielle Feed baut sie
+selbst aus `PositionZ`; der Spiegel liefert sie roh. Passten Feldnamen oder Koordinaten nicht,
+rechnete die Karte mit `undefined` – und die Kachel verschwand **komplett**, ohne eine einzige
+Erklärung. Dasselbe passierte, wenn nur **eine** Position vorlag.
+
+**Was jetzt gilt:**
+
+| Fall | Anzeige |
+|---|---|
+| Feed liefert Positionen | Karte wie bisher: Punkte sofort, Umriss zeichnet sich nach |
+| Nur eine Position | Punkt **zentriert** sichtbar (früher: leere Kachel) |
+| Daten da, aber Koordinaten unbrauchbar | „Positionsdaten sind da, aber ohne brauchbare Koordinaten – die Quelle liefert ein anderes Format." |
+| Quelle liefert gar keine Positionen | „GPS-Streckenkarte erscheint, sobald der Feed Positionen liefert." |
+| Demo-Modus | „Keine Positionsdaten in den Demo-Daten" |
+| Position ohne Startnummer | Punkt wird gezeichnet, nur das Nummern-Etikett fehlt |
+
+Die Kopfzeile der Kachel zählt jetzt ebenfalls nur Autos, die sich **wirklich zeichnen lassen** –
+früher konnte dort „23 Autos · live" über einer leeren Karte stehen.
+
+**Zur Erinnerung, wie die Karte entsteht:** Der Strecken-Umriss ist keine gespeicherte Grafik,
+sondern wird aus der Bewegung des Führenden mitgezeichnet (neuer Punkt ab 5 Einheiten
+Weiterkommen, höchstens 2.500 Punkte). Er wächst also beim Zuschauen und ist nach etwa einer
+Runde vollständig. Der Pfad lebt nur im Speicher – nach einem App-Neustart beginnt er neu.
 
 ### Neu ab Build 14: stabile Fehleranzeige
 
@@ -230,6 +260,8 @@ beiden Wegen.
 | Pille wechselt im Sekundentakt auf FEHLER | Ab **Build 14** behoben: Meldung wird nur noch bei Änderung gesetzt, ein toter Spiegel wird nur alle 30 s gefragt. Kachel **Verbindung** → Diagnosezeile nennt die Ursache |
 | „Spiegel offline" in der Diagnosezeile | Kein App-Fehler: der **Pitwall-Heimserver läuft nicht**. Am Heim-PC *start-online.bat* starten bzw. in Pitwall den Button **„Online-Zugang"** drücken – danach liefert `ki.dronepix.at/F1Pitwall` wieder Daten |
 | „F1-Feed antwortet nicht (403)" | Das aktuelle Netz wird vom F1-Dienst abgewiesen (Mobilfunk-/Firmen-IP). Anderes Netz (WLAN ↔ LTE) probieren; die App versucht es automatisch alle 15 s weiter |
+| Streckenkarte bleibt leer | Seit dem Funk-Update vom 28.11.2026 steht dort immer ein Satz, der den Grund nennt. „…sobald der Feed Positionen liefert" = die Positionsströme (`PositionZ`) kommen nicht, meist weil nur die Ausweichroute läuft. „…anderes Format" = die Quelle schickt Positionen in anderer Feldform – dann bitte melden, das ist ein Hinweis auf den Spiegel |
+| Streckenkarte ohne Umriss, nur Punkte | Normal kurz nach dem Öffnen: der Umriss zeichnet sich aus der Bewegung des Führenden nach und ist nach ~1 Runde vollständig |
 | Funk-Update kommt nicht an | Drei Bedingungen müssen passen: **Kanal** (Build 14 = `preview`), **Laufzeit-Version** (`1.0.0`) und Gerät hat Netz. Prüfung am Gerät: *Mehr → Funk-Updates (OTA) → Nach Funk-Update suchen*. Steht dort „Keine neuere Ausgabe", ist der aktuelle Stand schon geladen |
 | Code-Fassung steht auf „eingebettet" | Normal nach einer Neuinstallation aus TestFlight: es läuft die Fassung aus dem Build. Ein geladenes Funk-Update wird **beim nächsten Start** aktiv – App ganz schließen und neu öffnen |
 | Funk-Update soll weg | `npx eas update:roll-back-to-embedded --branch preview` – danach läuft wieder die Fassung aus dem Build |
@@ -252,4 +284,4 @@ beiden Wegen.
 - **Funk-Updates (OTA, ab Build 14):** beim Start fragt die App **im Hintergrund** bei `u.expo.dev` nach, ob auf dem Kanal `preview` eine neuere Ausgabe für die Laufzeit-Version `1.0.0` liegt. `EXUpdatesLaunchWaitMs = 0` ⇒ der Start wird dafür **nie** angehalten; eine gefundene Ausgabe wird beim nächsten Start geladen. Übertragen werden nur JS-Code und Assets, kein nativer Code. Ohne Netz passiert schlicht nichts – die eingebettete Fassung läuft.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**148 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**155 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
