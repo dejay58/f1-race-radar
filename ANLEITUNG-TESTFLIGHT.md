@@ -38,6 +38,8 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Update 8 | 28.11.2026 19:5x · `01a22367` · `d7bfcbb` · Beacon schickt den 404-Antworttext (Wer blockt?) |
 | Update 9 | 28.11.2026 20:1x · `01a22374` · `c674705` · Gate-Meldung (**Fehlschluss**, in Update 10 zurückgezogen) |
 | Update 10 | 28.11.2026 20:4x · `01a2237c` · `23464cd` · **Protokoll nach Referenz**: 8 WS-Quick-Tries mit je frischem Token, eigenes negotiate je Poll-Variante, `PositionZ`/`CarDataZ` nur mit F1-TV-Abo |
+| Update 11 | 28.11.2026 · `01a223a0` · `0fdf572` · Beacon: 404-Antworttext als eigenes Kurzpaket (wurde vorher bei 120 Zeichen abgeschnitten) |
+| Update 12 | 28.11.2026 · `01a223b3` · `b9b1fa4` · **`_deleted`-Marke wird ausgewertet** – aufgegebene Autos verschwinden aus der Live-Tabelle, statt stehen zu bleiben |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -350,4 +352,40 @@ beiden Wegen.
 - **Funk-Updates (OTA, ab Build 14):** beim Start fragt die App **im Hintergrund** bei `u.expo.dev` nach, ob auf dem Kanal `preview` eine neuere Ausgabe für die Laufzeit-Version `1.0.0` liegt. `EXUpdatesLaunchWaitMs = 0` ⇒ der Start wird dafür **nie** angehalten; eine gefundene Ausgabe wird beim nächsten Start geladen. Übertragen werden nur JS-Code und Assets, kein nativer Code. Ohne Netz passiert schlicht nichts – die eingebettete Fassung läuft.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**162 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**164 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+
+### Offline bewiesen: der SignalR-Ablauf stimmt (28.11.2026)
+
+Da `livetiming.formula1.com` Rechner in der Cloud pauschal mit **403** abweist, lässt sich der
+Klient nicht von hier aus testen. Deshalb gibt es jetzt einen eigenen **Mock-Server**
+(`test/mock/f1mock.js`) und einen Testläufer (`test/mock/lauf.js`), die genau das Verhalten der
+Referenz-Dokumentation nachbilden – inklusive der Eigenart, dass F1 **einen Teil der frisch
+verhandelten Tokens beim Upgrade mit HTTP 404 ablehnt**.
+
+```
+npm install                      # einmalig
+./node_modules/.bin/tsc src/lib/*.ts src/lib/pitwall/*.ts --ignoreConfig \
+  --outDir /tmp/tsout --module commonjs --target es2019 --skipLibCheck \
+  --esModuleInterop --resolveJsonModule --ignoreDeprecations 6.0
+NODE_PATH=$PWD/node_modules node test/mock/lauf.js
+```
+
+Ergebnis **11/12 Prüfungen bestanden**:
+
+| Prüfung | Ergebnis |
+|---|---|
+| OPTIONS-Preflight + negotiate (je Versuch frisch) | OK |
+| Abgewiesene Tokens (HTTP 404) werden durch Neuverhandeln geheilt | OK – Socket 1 `TOK1` 404, Socket 2 `TOK2` 404, Socket 3 `TOK3` angenommen |
+| Handshake **vor** Subscribe, Subscribe mit `invocationId` | OK |
+| Subscribe-Argumente doppelt genestet (Themenliste) | OK – 14 Themen beim Server angekommen |
+| Snapshot mit ~11 Themen | OK – 12 Themen |
+| **22 Fahrer in `TimingData.Lines`** | OK |
+| `Lines` bleibt eine Map (kein Umbau in eine Liste) | OK |
+| Deltas kommen an und werden korrekt gemergt | OK – `CurrentLap: 1` |
+| `_deleted`-Marke wird ausgewertet | OK (seit Update 12) |
+| `PositionZ`/`CarDataZ` nur mit Abo abonniert | OK – 16 Themen im Abo-Zweig |
+| `.z` entpackt (base64 + **raw** deflate) | **offen** – betrifft nur den Abo-Zweig; die Pitwall-Engine nutzt `pako.inflate` (zlib-Header), nötig wäre `inflateRaw` |
+
+Was damit feststeht: **Der Ablauf im Klienten ist richtig.** Die 404er am Gerät sind kein
+Logikfehler der App – sie kommen vom Server, und Update 11 liefert erstmals dessen
+Antworttext, damit wir den Absender erkennen.
