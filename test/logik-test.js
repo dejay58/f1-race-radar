@@ -1184,6 +1184,40 @@ test('Klient: toter Spiegel wird als solcher gemeldet, gedrosselt und flackert n
 
 // Kein `await` hier: Außerhalb von mainRun sammelt `pending` die Prüfungen,
 // ein await auf oberster Ebene machte die ganze Datei für Node zu ESM.
+asyncTest('reconnectNow: sofort neu statt bis zu 15 s warten, ohne Doppelschleife', async () => {
+  // Der 403-Abweisung liegt am NETZ, nicht am Gerät – nach einem Wechsel
+  // WLAN ↔ Mobilfunk soll der Knopf sofort einen neuen Versuch auslösen.
+  const echtesWs = global.WebSocket;
+  global.WebSocket = class {
+    send() {}
+    close() {}
+  }; // hängt wieder: kein onopen/onerror/onclose
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.wsConnectTimeoutMs = 400;
+  c.negotiate = async () => ({ token: 'TOK', cookie: '' });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    void c.start('test');
+    await sleep(1300);
+    const vorher = c.attempts;
+    assert.ok(vorher >= 2, `vorher sollten mehrere Versuche gelaufen sein, waren ${vorher}`);
+    void c.reconnectNow('von Hand');
+    await sleep(60);
+    assert.ok(c.attempts <= 1, `Zähler muss zurückgesetzt sein, ist ${c.attempts}`);
+    assert.strictEqual(c.status, 'verbinde');
+    assert.strictEqual(c.blocked, false, 'Blockade-Kennzeichen muss zurückgesetzt sein');
+    // Wären jetzt ZWEI Schleifen aktiv, würde die Versuchszahl doppelt so schnell
+    // steigen. Ein Zyklus = Wächter (400 ms) + Pause, also ~2 in 1,6 s.
+    await sleep(1600);
+    assert.ok(c.attempts <= 4, `keine Doppelschleife – attempts=${c.attempts}`);
+    assert.ok(c.attempts >= 2, `es muss weiter probiert werden – attempts=${c.attempts}`);
+  } finally {
+    c.stop();
+    global.WebSocket = echtesWs;
+  }
+});
+
 asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nicht', async () => {
   // Belegt am 27.11.2026: Ohne Zeitgrenze hing EIN stecken gebliebener
   // WebSocket-Handshake die ganze connectLoop auf – kein Neuversuch, keine

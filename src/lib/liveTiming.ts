@@ -427,6 +427,14 @@ export class LiveTimingClient {
    */
   wsConnectTimeoutMs = WS_CONNECT_TIMEOUT_MS;
   private stopRequested = true;
+  /**
+   * Zählt jede Verbindungsrunde hoch. Eine laufende Schleife beendet sich,
+   * sobald ihre Generation nicht mehr die aktuelle ist – so kann
+   * `reconnectNow()` sofort neu anfangen, ohne dass zwei Schleifen laufen.
+   */
+  private generation = 0;
+  /** Löst die Wartezeit zwischen zwei Versuchen vorzeitig auf. */
+  private wakeUp: (() => void) | null = null;
   private cookie = '';
   /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
   fallbackUrl: string | null = null;
@@ -481,16 +489,62 @@ export class LiveTimingClient {
   /** Öffnet die Verbindung. reason erscheint in der Anzeige. */
   async start(reason = 'manuell'): Promise<void> {
     if (this.connected || this.connecting) return;
+    await this.beginConnect(reason);
+  }
+
+  /**
+   * Sofortiger Neuversuch von Hand – der Knopf „Jetzt neu verbinden" im
+   * Live-Tab. Sinnvoll nach einem Wechsel zwischen WLAN und Mobilfunk: Die
+   * 403-Abweisung des F1-Feeds hängt am **Netz**, nicht am Gerät, und die
+   * automatische Schleife würde bis zu 15 s auf den nächsten Versuch warten.
+   */
+  async reconnectNow(reason = 'Neuverbindung von Hand'): Promise<void> {
+    this.generation += 1; // laufende Schleife für ungültig erklären
+    const wake = this.wakeUp;
+    this.wakeUp = null;
+    if (wake) wake();
+    try {
+      this.ws?.close();
+    } catch {
+      /* ignorieren */
+    }
+    this.ws = null;
+    this.connected = false;
+    this.connecting = false;
+    this.blocked = false;
+    this.mirrorDown = false;
+    this.backupFailures = 0;
+    await this.beginConnect(reason);
+  }
+
+  private async beginConnect(reason: string): Promise<void> {
     this.stopRequested = false;
     this.attempts = 0;
     this.directDetail = '';
     this.lastError = '';
+    const gen = (this.generation += 1);
     this.setPartial({ connecting: true, status: 'verbinde', detail: reason, blocked: false });
     // Nicht erst warten, bis die Direktverbindung steht: der Spiegel liefert
     // innerhalb von ~1 s einen kompletten Stand und verschwindet wieder, sobald
     // der offizielle Feed selbst Daten schickt.
     this.startBackup('warm');
-    await this.connectLoop();
+    await this.connectLoop(gen);
+  }
+
+  /** Wartet `ms`, kehrt aber sofort zurück, wenn `reconnectNow()` weckt. */
+  private sleepOrWake(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let erledigt = false;
+      const beenden = () => {
+        if (erledigt) return;
+        erledigt = true;
+        clearTimeout(timer);
+        if (this.wakeUp === beenden) this.wakeUp = null;
+        resolve();
+      };
+      const timer = setTimeout(beenden, ms);
+      this.wakeUp = beenden;
+    });
   }
 
   stop(_reason = 'manuell'): void {
@@ -529,8 +583,8 @@ export class LiveTimingClient {
     this.fallbackTimer = null;
   }
 
-  private async connectLoop(): Promise<void> {
-    while (!this.stopRequested) {
+  private async connectLoop(gen: number): Promise<void> {
+    while (!this.stopRequested && gen === this.generation) {
       this.attempts += 1;
       const attempt = this.attempts;
       try {
@@ -554,7 +608,9 @@ export class LiveTimingClient {
           attempt <= MAX_CONNECT_ATTEMPTS
             ? `Verbinde mit dem F1-Feed (${attempt}. Versuch)`
             : `F1-Feed antwortet nicht${
-                abgewiesen ? ' (403 – dieses Netz wird abgewiesen)' : ''
+                abgewiesen
+                  ? ' (403 – dieses Netz wird abgewiesen; anderes Netz versuchen: WLAN ↔ Mobilfunk)'
+                  : ''
               } · Versuch ${attempt}, alle ${Math.round(SLOW_RETRY_MS / 1000)} s neu`;        // Ehrlich, aber ruhig: schnelle Phase = „verbinde", danach „fehler" –
         // die Versuche laufen im Hintergrund weiter, die Meldung ändert sich
         // nur noch alle 15 s (vorher flackerte sie im 3-s-Takt der Abfrage).
@@ -565,8 +621,8 @@ export class LiveTimingClient {
         });
         this.composeAndUpdate();
       }
-      if (this.stopRequested) return;
-      await new Promise((r) => setTimeout(r, connectDelayMs(attempt)));
+      if (this.stopRequested || gen !== this.generation) return;
+      await this.sleepOrWake(connectDelayMs(attempt));
     }
   }
 
@@ -750,8 +806,12 @@ export class LiveTimingClient {
               this.setPartial({ status: 'verbinde', connecting: true, detail: 'Verbindung verloren' });
               // Datenfluss halten, während neu verbunden wird
               this.startBackup('warm');
+              const gen = this.generation;
               setTimeout(() => {
-                if (!this.stopRequested) void this.connectLoop();
+                // Nur neu anfangen, wenn inzwischen niemand von Hand neu
+                // verbunden hat – sonst liefen zwei Schleifen gleichzeitig.
+                if (this.stopRequested || gen !== this.generation) return;
+                void this.connectLoop(gen);
               }, 2000);
             }
           };

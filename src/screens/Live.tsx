@@ -620,6 +620,21 @@ function LiveDiagnose() {
           {l}
         </Text>
       ))}
+      <View style={{ height: spacing.sm }} />
+      {/*
+        Bewusst ohne `await`: reconnectNow() läuft, bis die Verbindung steht –
+        das kann dauern. Der Fortschritt steht ohnehin in den Zeilen darüber
+        (Zustand/Versuche), die bei jeder Aktualisierung neu gelesen werden.
+      */}
+      <Button
+        label="Jetzt neu verbinden"
+        variant="ghost"
+        onPress={() => void liveClient.reconnectNow('Neuverbindung von Hand')}
+      />
+      <Text style={styles.diagLine} numberOfLines={3}>
+        Hilft nach einem Netzwechsel (WLAN ↔ Mobilfunk): Wird der Feed mit 403
+        abgewiesen, liegt das am Netz, nicht am Gerät.
+      </Text>
     </View>
   );
 }
