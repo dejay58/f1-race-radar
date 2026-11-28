@@ -1,6 +1,6 @@
 # F1 Race Radar – Anleitung für TestFlight (iPhone)
 
-Stand: 28.11.2026 · App-Version 1.0.0 · **TestFlight-Build 14** + Funk-Update vom 28.11.2026 · Expo SDK 58 · geprüft mit **159 automatischen Tests**
+Stand: 28.11.2026 · App-Version 1.0.0 · **TestFlight-Build 14** + Funk-Update vom 28.11.2026 · Expo SDK 58 · geprüft mit **160 automatischen Tests**
 
 ---
 
@@ -32,6 +32,7 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Update 2 | **28.11.2026 12:36 Wiener Zeit** · `01a221f1-126f-73b4-…` · Commit `33c9a31` · **Strecken­karten-Fix** – erstmals eine echte Änderung ohne neuen Build |
 | Update 3 | **28.11.2026 13:08 Wiener Zeit** · `01a2220f-ea27-73d2-…` · Commit `37fa5ce` · Knopf **„Jetzt neu verbinden“** + Netzwechsel-Hinweis |
 | Update 4 | **28.11.2026 17:04 Wiener Zeit** · `01a222e6-d4ca-7e73-…` · Commit `6c84910` · **Long-Polling-Fallback**: stirbt das WebSocket-Upgrade, holt dieselbe HTTP-Strecke wie negotiate die Daten („direkt (Polling)“) |
+| Update 5 | **28.11.2026 19:12 Wiener Zeit** · `01a22357-d1e2-76c3-…` · Commit `a3ca4c6` · **Diagnose-Beacon**: die App meldet ihren Verbindungszustand an `f1diag.php` auf dem Webspace – die Ursache von Leerständen wird fern lesbar |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -322,4 +323,4 @@ beiden Wegen.
 - **Funk-Updates (OTA, ab Build 14):** beim Start fragt die App **im Hintergrund** bei `u.expo.dev` nach, ob auf dem Kanal `preview` eine neuere Ausgabe für die Laufzeit-Version `1.0.0` liegt. `EXUpdatesLaunchWaitMs = 0` ⇒ der Start wird dafür **nie** angehalten; eine gefundene Ausgabe wird beim nächsten Start geladen. Übertragen werden nur JS-Code und Assets, kein nativer Code. Ohne Netz passiert schlicht nichts – die eingebettete Fassung läuft.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**159 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**160 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
