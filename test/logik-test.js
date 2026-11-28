@@ -1375,6 +1375,42 @@ asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async
   }
 });
 
+asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', async () => {
+  // Geraetebefund 28.11.2026 19:15: negotiate ok, aber Polling-GET = 404.
+  // Die erste Nicht-404-Antwort muss gewinnen und die Schleife tragen.
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.negotiate = async () => ({ token: 'TOK', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
+  c.wsCtor = class {
+    constructor() {
+      setTimeout(() => this.onerror?.({}), 0);
+    }
+    send() {}
+    close() {}
+  };
+  const urls = [];
+  let gets = 0;
+  c.pollFetch = async (url, opts) => {
+    if (opts && opts.method === 'POST') return { ok: true, status: 200, text: async () => '' };
+    urls.push(String(url));
+    gets += 1;
+    if (gets === 1) return { ok: false, status: 404, text: async () => '' }; // erste Variante tot
+    if (gets === 2) return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
+    return new Promise(() => {});
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    void c.start('test');
+    await sleep(900);
+    assert.ok(urls.length >= 2, `Rotationsversuche: ${urls.length}`);
+    assert.ok(urls[1].includes('/signalrcore/?id=TOK'), `zweite Variante muss die Standard-URL sein: ${urls[1]}`);
+    assert.strictEqual(c.connected, true, 'Polling muss über die zweite Variante live gehen');
+    assert.strictEqual(c.transport, 'poll');
+  } finally {
+    c.stop();
+  }
+});
+
 asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nicht', async () => {
   // Belegt am 27.11.2026: Ohne Zeitgrenze hing EIN stecken gebliebener
   // WebSocket-Handshake die ganze connectLoop auf – kein Neuversuch, keine

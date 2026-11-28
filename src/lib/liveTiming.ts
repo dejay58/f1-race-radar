@@ -813,7 +813,6 @@ export class LiveTimingClient {
   ): Promise<boolean> {
     const hubRaw = String(hubUrl ?? '');
     const hub = hubRaw.startsWith('/') ? hubRaw : `/signalrcore/${hubRaw}`;
-    const pollUrl = `${ORIGIN}${hub.includes('?') ? hub : `${hub}?hub=Streaming`}&id=${encodeURIComponent(token)}`;
     const headers: Record<string, string> = {
       'User-Agent': USER_AGENT,
       Origin: ORIGIN,
@@ -824,7 +823,41 @@ export class LiveTimingClient {
     const req = this.pollFetch
       ? (u: string, i: any, ms: number) => this.pollFetch!(u, i, ms)
       : (u: string, i: any, ms: number) => requestWithTimeout(u, i, ms);
-    const first = await req(pollUrl, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
+    // 404 heißt beim F1-Hub: Token/Backend passen nicht zusammen. Mögliche
+    // Ursachen: fehlende Sticky-Cookie (iOS versteckt Set-Cookie vor fetch)
+    // ODER eine andere Hub-URL-Variante. Deshalb: Varianten der Reihe nach
+    // probieren, die erste Nicht-404-Antwort gewinnt. Befund Gerät 28.11.2026:
+    // „Polling: HTTP 404" bei gelungenem negotiate.
+    const sep = (h: string) => (h.includes('?') ? '&' : '?');
+    const varianten = Array.from(
+      new Set([
+        `${ORIGIN}${hub}${sep(hub)}id=`,
+        `${ORIGIN}/signalrcore/?hub=Streaming&id=`,
+        `${ORIGIN}/signalrcore/?id=`,
+        `${ORIGIN}${hub}${sep(hub)}hub=Streaming&id=`,
+      ]),
+    );
+    this.diag(
+      `poll-start: cookie=${cookie ? 'ja' : 'NEIN'} hub=${hubRaw || 'leer'} varianten=${varianten.length}`,
+      true,
+    );
+    let first: any = null;
+    let pollUrl = varianten[0];
+    let letzterStatus = 0;
+    for (const v of varianten) {
+      const cand = `${v}${encodeURIComponent(token)}`;
+      const res = await req(cand, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
+      letzterStatus = res.status;
+      if (res.status !== 404) {
+        first = res;
+        pollUrl = cand;
+        break;
+      }
+    }
+    if (!first) {
+      this.diag(`poll-404: alle ${varianten.length} Varianten, cookie=${cookie ? 'ja' : 'NEIN'}`, true);
+      throw new Error(`Polling: HTTP ${letzterStatus} (alle URL-Varianten)`);
+    }
     if (!first.ok) throw new Error(`Polling: HTTP ${first.status}`);
     const msgs = await this.pollChunks(first);
     if (!msgs.some((m) => m?.type === 0)) {
