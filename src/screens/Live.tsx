@@ -32,6 +32,7 @@ import { pitwallEngine } from '../lib/pitwall/engine';
 import { playFlagSound } from '../lib/pitwall/flagSound';
 import { fmtClock } from '../lib/pitwall/format';
 import { cardColumns, cardWidth, contentWidth, orientationOf, sheetSize } from '../lib/pitwall/layout';
+import { normalizeMapCars } from '../lib/pitwall/map';
 import { fetchTrackWeather, loadCachedWeather, saveCachedWeather } from '../lib/pitwall/meteo';
 import { buildSchedule, loadStandings } from '../lib/pitwall/schedule';
 import type { PWeather, PRadio, PitwallState } from '../lib/pitwall/types';
@@ -298,6 +299,13 @@ export function LiveScreen({ state }: { state: AppState }) {
     [pw, radio, schedule, meteo],
   );
 
+  /**
+   * Anzahl der Autos, die die Karte **wirklich zeichnen kann** – nicht die rohe
+   * Länge. Sonst steht in der Kopfzeile „23 Autos · live", während die Karte
+   * darunter meldet, dass die Koordinaten unbrauchbar sind.
+   */
+  const mapCarCount = useMemo(() => normalizeMapCars(view.cars).length, [view.cars]);
+
   /* Sessions-Uhr mit lokalem Mitlauf-Takt (wie Web: >2,5 s Abweichung = Reset) */
   const server = view.session.clockRemaining;
   if (server != null) {
@@ -559,7 +567,7 @@ export function LiveScreen({ state }: { state: AppState }) {
         <>
           <View style={{ height: spacing.md }} />
 
-          <CardShell id="map" title="Streckenkarte" sub={view.cars.length ? `${view.cars.length} Autos · live` : ''}>
+          <CardShell id="map" title="Streckenkarte" sub={mapCarCount ? `${mapCarCount} Autos · live` : ''}>
             <MapCard s={view} />
           </CardShell>
 

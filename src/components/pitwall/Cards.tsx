@@ -19,6 +19,7 @@ import {
   tyreLetter,
   windArrow,
 } from '../../lib/pitwall/format';
+import { MAP_HEIGHT, MAP_WIDTH, prepareTrackMap } from '../../lib/pitwall/map';
 import type { PitwallState } from '../../lib/pitwall/types';
 import { fmtDayShort, fmtFull, fmtTime } from '../../lib/time';
 import { colors, fonts, radius, spacing } from '../../theme';
@@ -446,62 +447,70 @@ function KV({ k, v, ok, err }: { k: string; v: string; ok?: boolean; err?: boole
 /* ---------------- Streckenkarte ---------------- */
 
 export function MapCard({ s }: { s: PitwallState }) {
-  const trail = s.trail;
-  const cars = s.cars;
-  const W = 320;
-  const H = 200;
-  if (!trail.length && !cars.length) {
-    return (
-      <Text style={styles.emptyNote}>
-        {s.mode === 'live' && !s.feed.hasPosition
-          ? 'GPS-Streckenkarte erscheint, sobald der Feed Positionen liefert.'
-          : s.mode === 'demo'
-            ? 'Keine Positionsdaten in den Demo-Daten'
-            : 'Streckenkarte erscheint, sobald Autos auf der Strecke sind …'}
-      </Text>
-    );
+  // Geprüfte Daten + Projektion + Klartext aus einer Hand (lib/pitwall/map.ts).
+  // Früher stand hier `return null`, sobald die Koordinaten nicht taugten –
+  // die Kachel verschwand dann still und ohne Erklärung.
+  const { cars, trail, proj, note } = prepareTrackMap(
+    s.cars,
+    s.trail,
+    s.mode,
+    s.feed.hasPosition,
+  );
+  if (!proj) {
+    return <Text style={styles.emptyNote}>{note}</Text>;
   }
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  const add = (x: number, y: number) => {
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  };
-  for (const p of trail) add(p[0], p[1]);
-  for (const c of cars) add(c.x, c.y);
-  if (!(maxX > minX)) return null;
-  let dx = Math.max(maxX - minX, 1);
-  let dy = Math.max(maxY - minY, 1);
-  const pad = Math.max(dx, dy) * 0.1;
-  minX -= pad;
-  maxX += pad;
-  minY -= pad;
-  maxY += pad;
-  dx = maxX - minX;
-  dy = maxY - minY;
-  const scale = Math.min(W / dx, H / dy);
-  const ox = (W - dx * scale) / 2;
-  const oy = (H - dy * scale) / 2;
-  const px = (x: number) => ox + (x - minX) * scale;
-  const py = (y: number) => H - (oy + (y - minY) * scale);
-  const path = trail.length > 1 ? trail.map((p, i) => `${i ? 'L' : 'M'}${px(p[0]).toFixed(1)},${py(p[1]).toFixed(1)}`).join(' ') : '';
+  const at = (x: number, y: number) => proj.project(x, y);
+  const line = trail
+    .map((p) => {
+      const [sx, sy] = at(p[0], p[1]);
+      return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+    })
+    .join(' ');
   const r = 9;
   return (
     <View>
-      <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
-        {path ? <Polyline points={trail.map((p) => `${px(p[0]).toFixed(1)},${py(p[1]).toFixed(1)}`).join(' ')} fill="none" stroke="rgba(120,130,170,0.75)" strokeWidth={5} strokeLinejoin="round" strokeLinecap="round" /> : null}
-        {cars.map((c) => (
-          <Circle key={c.n} cx={px(c.x)} cy={py(c.y)} r={r} fill={c.color} stroke="rgba(0,0,0,0.65)" strokeWidth={1.5} />
-        ))}
-        {cars.map((c) => (
-          <SvgText key={`t${c.n}`} x={px(c.x)} y={py(c.y) + 3.5} fontSize={9} fontWeight="800" textAnchor="middle" fill={contrastText(c.color)}>
-            {c.n}
-          </SvgText>
-        ))}
+      <Svg width="100%" height={MAP_HEIGHT} viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}>
+        {trail.length > 1 ? (
+          <Polyline
+            points={line}
+            fill="none"
+            stroke="rgba(120,130,170,0.75)"
+            strokeWidth={5}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        ) : null}
+        {cars.map((c, i) => {
+          const [sx, sy] = at(c.x, c.y);
+          return (
+            <Circle
+              key={`${c.n ?? 'car'}-${i}`}
+              cx={sx}
+              cy={sy}
+              r={r}
+              fill={c.color}
+              stroke="rgba(0,0,0,0.65)"
+              strokeWidth={1.5}
+            />
+          );
+        })}
+        {cars.map((c, i) => {
+          if (c.n == null) return null; // ohne Nummer kein Etikett – der Punkt bleibt
+          const [sx, sy] = at(c.x, c.y);
+          return (
+            <SvgText
+              key={`t${c.n}-${i}`}
+              x={sx}
+              y={sy + 3.5}
+              fontSize={9}
+              fontWeight="800"
+              textAnchor="middle"
+              fill={contrastText(c.color)}
+            >
+              {c.n}
+            </SvgText>
+          );
+        })}
       </Svg>
       <Text style={styles.hint}>{cars.length ? `${cars.length} Autos · live` : 'Pfad'}</Text>
     </View>

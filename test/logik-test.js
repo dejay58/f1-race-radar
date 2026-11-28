@@ -1376,6 +1376,114 @@ test('eas.json: preview und production haben je einen eigenen Kanal', () => {
   assert.strictEqual(easCfg.submit.preview.ios.ascAppId, '6839352062');
 });
 
+console.log('\n=== 22. Streckenkarte: keine leere Kachel ohne Erklärung ===');
+
+const trackMap = require('/tmp/tsout/pitwall/map.js');
+
+test('normalizeMapCars: Feed-Form bleibt, Unbrauchbares fliegt raus', () => {
+  const gut = trackMap.normalizeMapCars([
+    { n: 1, x: 10.5, y: -3.25, color: 'FF0000' },
+    { n: 44, x: 12, y: -4, color: '#00D2BE' },
+  ]);
+  assert.strictEqual(gut.length, 2);
+  assert.deepStrictEqual(gut[0], { n: 1, x: 10.5, y: -3.25, color: '#FF0000' });
+  assert.strictEqual(gut[1].color, '#00D2BE', 'Hash bleibt erhalten');
+
+  const schlecht = trackMap.normalizeMapCars([
+    { num: 1 }, // keine Koordinaten – der gemeldete Spiegel-Fall
+    { n: 2, x: null, y: 4 },
+    { n: 3, x: 'abc', y: 4 },
+    { n: 4, x: 5 }, // y fehlt
+    null,
+    'Auto',
+  ]);
+  assert.deepStrictEqual(schlecht, [], 'kein einziger Eintrag darf als NaN weiterwandern');
+  assert.deepStrictEqual(trackMap.normalizeMapCars(undefined), []);
+  assert.deepStrictEqual(trackMap.normalizeMapCars({}), []);
+});
+
+test('normalizeMapCars: andere Schreibweisen und Farb-Fallback', () => {
+  const c = trackMap.normalizeMapCars([{ num: 16, X: 100, Y: 200, teamColor: 'zzz' }]);
+  assert.strictEqual(c.length, 1, 'X/Y und num werden verstanden');
+  assert.strictEqual(c[0].n, 16);
+  assert.strictEqual(c[0].color, trackMap.MAP_FALLBACK_COLOR, 'ungültige Farbe fällt zurück');
+
+  // Position ohne Startnummer: Der Punkt muss bleiben, nur das Etikett fehlt.
+  const ohneNummer = trackMap.normalizeMapCars([{ x: 5, y: 6 }]);
+  assert.strictEqual(ohneNummer.length, 1, 'Auto ohne Nummer darf nicht verschwinden');
+  assert.strictEqual(ohneNummer[0].n, null);
+});
+
+test('normalizeTrail: nur Punktepaare mit echten Zahlen', () => {
+  const t = trackMap.normalizeTrail([[1, 2], [3, null], 'x', [4, 5], null]);
+  assert.deepStrictEqual(t, [[1, 2], [4, 5]]);
+});
+
+test('projectTrack: EIN Auto ergibt eine Karte statt einer leeren Kachel', () => {
+  // Genau hier stand vorher `return null` (maxX > minX war falsch): eine
+  // Position allein ließ die ganze Kachel verschwinden, ohne Meldung.
+  const p = trackMap.projectTrack([{ n: 1, x: 50, y: 50, color: '#fff' }], []);
+  assert.ok(p, 'ein einzelnes Auto muss zeichenbar sein');
+  const [sx, sy] = p.project(50, 50);
+  assert.ok(Math.abs(sx - trackMap.MAP_WIDTH / 2) < 1, `x zentriert, ist ${sx}`);
+  assert.ok(Math.abs(sy - trackMap.MAP_HEIGHT / 2) < 1, `y zentriert, ist ${sy}`);
+  assert.strictEqual(trackMap.projectTrack([], []), null, 'ohne jeden Punkt bleibt null');
+});
+
+test('projectTrack: alles landet in der Zeichenfläche, y zeigt nach oben', () => {
+  const cars = [
+    { n: 1, x: 0, y: 0, color: '#fff' },
+    { n: 2, x: 1000, y: 500, color: '#fff' },
+  ];
+  const trail = [[0, 0], [500, 250], [1000, 500]];
+  const p = trackMap.projectTrack(cars, trail);
+  assert.ok(p);
+  for (const [x, y] of trail) {
+    const [sx, sy] = p.project(x, y);
+    assert.ok(Number.isFinite(sx) && Number.isFinite(sy), `NaN bei ${x}/${y}`);
+    assert.ok(sx >= -0.01 && sx <= trackMap.MAP_WIDTH + 0.01, `sx ${sx} außerhalb`);
+    assert.ok(sy >= -0.01 && sy <= trackMap.MAP_HEIGHT + 0.01, `sy ${sy} außerhalb`);
+  }
+  const [, oben] = p.project(0, 500);
+  const [, unten] = p.project(0, 0);
+  assert.ok(oben < unten, 'größeres y muss weiter oben liegen (SVG-y ist invertiert)');
+});
+
+test('mapEmptyNote: „kein Format" wird von „keine Daten" unterschieden', () => {
+  assert.match(trackMap.mapEmptyNote('live', false, 4), /anderes Format/);
+  assert.match(trackMap.mapEmptyNote('live', false, 0), /sobald der Feed Positionen liefert/);
+  assert.match(trackMap.mapEmptyNote('demo', false, 0), /Demo-Daten/);
+  assert.match(trackMap.mapEmptyNote('backup', true, 0), /sobald Autos auf der Strecke/);
+});
+
+test('prepareTrackMap: Spiegel-Daten ohne Koordinaten ergeben Klartext', () => {
+  // Der gemeldete Fund, als Regression festgehalten: Rohdaten sind da, aber
+  // keine brauchbaren Koordinaten – die Kachel muss es sagen, nicht schweigen.
+  const r = trackMap.prepareTrackMap([{ num: 1 }, { num: 2 }], [], 'backup', true);
+  assert.strictEqual(r.proj, null);
+  assert.deepStrictEqual(r.cars, []);
+  assert.match(r.note, /anderes Format/);
+
+  // Der aufgezeichnete Demo-Mitschnitt (assets/pitwall-demo.json) hat
+  // cars: [] und trail: [] – dann darf nicht „anderes Format" stehen.
+  const demo = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '..', 'assets', 'pitwall-demo.json'), 'utf8'));
+  const rd = trackMap.prepareTrackMap(demo.cars, demo.trail, demo.mode, !!demo.feed?.hasPosition);
+  assert.strictEqual(rd.proj, null);
+  assert.match(rd.note, /Demo-Daten/, `Meldung: ${rd.note}`);
+  assert.strictEqual(rd.note.includes('Format'), false, 'leere Daten sind kein Formatfehler');
+
+  // Gesunde Feed-Daten ergeben eine Zeichnung und keine Meldung.
+  const live = trackMap.prepareTrackMap(
+    [{ n: 1, x: 10, y: 10, color: 'FF0000' }, { n: 2, x: 900, y: 400, color: '00D2BE' }],
+    [[10, 10], [900, 400]],
+    'live',
+    true,
+  );
+  assert.ok(live.proj, 'mit Koordinaten muss gezeichnet werden');
+  assert.strictEqual(live.cars.length, 2);
+  assert.strictEqual(live.note, '');
+});
+
 /* ---------------- Auswertung: wartet auf ALLE async-Prüfungen ---------------- */
 Promise.all(pending).then(() => {
   console.log('\n==============================================');
