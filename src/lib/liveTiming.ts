@@ -889,10 +889,10 @@ export class LiveTimingClient {
       }
     }
     if (!first) {
-      this.diag(
-        `poll-404: alle Varianten mit frischen Tokens, cookie=${cookie ? 'ja' : 'NEIN'} · Body: ${koerper[0] || 'leer'}`,
-        true,
-      );
+      // Body als EIGENES kurzes Paket: diag() kappt Notes bei 120 Zeichen,
+      // der Antworttext ist aber der Fingerabdruck des 404-Absenders.
+      this.diag(`poll404-body: ${(koerper[0] || 'leer').slice(0, 100)}`, true);
+      this.diag(`poll-404: alle Varianten, frische Tokens, cookie=${cookie ? 'ja' : 'NEIN'}`, true);
       throw new Error(`Polling: HTTP ${letzterStatus} (alle URL-Varianten)`);
     }
     const headers: Record<string, string> = {
