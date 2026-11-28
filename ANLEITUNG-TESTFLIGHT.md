@@ -1,6 +1,6 @@
 # F1 Race Radar – Anleitung für TestFlight (iPhone)
 
-Stand: 28.11.2026 · App-Version 1.0.0 · **TestFlight-Build 14** + Funk-Update vom 28.11.2026 · Expo SDK 58 · geprüft mit **155 automatischen Tests**
+Stand: 28.11.2026 · App-Version 1.0.0 · **TestFlight-Build 14** + Funk-Update vom 28.11.2026 · Expo SDK 58 · geprüft mit **156 automatischen Tests**
 
 ---
 
@@ -30,6 +30,7 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Kosten | im Free-Plan enthalten (1.000 „aktive Installationen"/Monat) |
 | Update 1 | 27.11.2026 22:36 Wiener Zeit · `01a21ef0-562f-72d3-…` · Commit `eb8ad00` · derselbe Code wie Build 14 (Leitungstest) |
 | Update 2 | **28.11.2026 12:36 Wiener Zeit** · `01a221f1-126f-73b4-…` · Commit `33c9a31` · **Strecken­karten-Fix** – erstmals eine echte Änderung ohne neuen Build |
+| Update 3 | **28.11.2026 13:08 Wiener Zeit** · `01a2220f-ea27-73d2-…` · Commit `37fa5ce` · Knopf **„Jetzt neu verbinden“** + Netzwechsel-Hinweis |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -57,6 +58,36 @@ EXPO_TOKEN=… npx eas update --branch preview --environment production --messag
 
 Zurückholen, falls ein Update nicht gefällt: `npx eas update:roll-back-to-embedded --branch preview`
 – dann läuft wieder die Fassung aus dem Build.
+
+### Live-Daten ohne Heimserver (Stand 28.11.2026)
+
+Der Pitwall-Heimserver ist **absichtlich aus**. Damit ist der offizielle F1-Feed die **einzige**
+Quelle für Live-Timing und Streckenkarte. Was das heißt, getrennt nach Funktion:
+
+| Funktion | Ohne Heimserver |
+|---|---|
+| Kalender, Termine, TV-Sender, Erinnerungen | **geht** – eigene Quellen (jolpi.ca, `kalender.php`, `epg.php`) |
+| WM-Stand | **geht** |
+| Streckenwetter | **geht** – Open-Meteo als Ausweichquelle |
+| Demo-Modus | **geht** – aufgezeichnete Daten |
+| **Live-Tabelle + Streckenkarte** | **nur über den Feed direkt vom iPhone** |
+
+**Gemessen am 28.11.2026 von zwei unabhängigen Netzen:** `livetiming.formula1.com` antwortet mit
+**403 CloudFront** – aus der Entwickler-Umgebung **und vom Webspace** (ausgehende IP 185.51.8.34;
+Kontrolle `api.jolpi.ca` lief dort in 43 ms mit HTTP 200). Eine Zwischenstation über den
+vorhandenen Webspace ist damit **ausgeschlossen**. Die Abweisung hängt am **Netz**
+(Rechenzentrums-Adressen), nicht am Gerät – von einem iPhone im Mobilfunk oder Heimnetz kann
+derselbe Aufruf durchgehen. Eine IP-Blockade lässt sich nicht wegprogrammieren.
+
+**Was Sie tun können, wenn die Tabelle leer bleibt:**
+
+1. Kachel **Verbindung** öffnen und die Diagnosezeile lesen – sie nennt den Grund in einem Satz.
+2. Steht dort **403**: anderes Netz versuchen (**WLAN ↔ Mobilfunk**), dann den Knopf **„Jetzt neu
+   verbinden“** drücken. Der löst den Versuch **sofort** aus, statt bis zu 15 s auf die Automatik
+   zu warten.
+3. Steht dort **„Spiegel: offline“** und der Heimserver soll aus bleiben: *Mehr → Live-Timing →
+   „Backup über Webspace“* **abschalten** – dann entfallen die Abfragen und die Meldung.
+4. Die App gibt den Direktweg **nie** auf: 4 schnelle Versuche, danach dauerhaft alle 15 s.
 
 ### Neu per Funk-Update vom 28.11.2026: Streckenkarte
 
@@ -260,6 +291,8 @@ beiden Wegen.
 | Pille wechselt im Sekundentakt auf FEHLER | Ab **Build 14** behoben: Meldung wird nur noch bei Änderung gesetzt, ein toter Spiegel wird nur alle 30 s gefragt. Kachel **Verbindung** → Diagnosezeile nennt die Ursache |
 | „Spiegel offline" in der Diagnosezeile | Kein App-Fehler: der **Pitwall-Heimserver läuft nicht**. Am Heim-PC *start-online.bat* starten bzw. in Pitwall den Button **„Online-Zugang"** drücken – danach liefert `ki.dronepix.at/F1Pitwall` wieder Daten |
 | „F1-Feed antwortet nicht (403)" | Das aktuelle Netz wird vom F1-Dienst abgewiesen (Mobilfunk-/Firmen-IP). Anderes Netz (WLAN ↔ LTE) probieren; die App versucht es automatisch alle 15 s weiter |
+| Live-Tabelle leer, Heimserver ist aus | Erwartbar: Ohne Heimserver kommt Live-Timing nur direkt vom iPhone. Diagnosezeile in der Kachel **Verbindung** lesen; bei 403 das Netz wechseln (WLAN ↔ Mobilfunk) und **„Jetzt neu verbinden“** drücken |
+| „403 – dieses Netz wird abgewiesen“ | Der F1-Dienst weist Rechenzentrums- und manche Firmennetze ab. Abhilfe: anderes Netz. Gemessen am 28.11.2026: Auch der Webspace bekommt 403, eine Zwischenstation ist daher nicht möglich |
 | Streckenkarte bleibt leer | Seit dem Funk-Update vom 28.11.2026 steht dort immer ein Satz, der den Grund nennt. „…sobald der Feed Positionen liefert" = die Positionsströme (`PositionZ`) kommen nicht, meist weil nur die Ausweichroute läuft. „…anderes Format" = die Quelle schickt Positionen in anderer Feldform – dann bitte melden, das ist ein Hinweis auf den Spiegel |
 | Streckenkarte ohne Umriss, nur Punkte | Normal kurz nach dem Öffnen: der Umriss zeichnet sich aus der Bewegung des Führenden nach und ist nach ~1 Runde vollständig |
 | Funk-Update kommt nicht an | Drei Bedingungen müssen passen: **Kanal** (Build 14 = `preview`), **Laufzeit-Version** (`1.0.0`) und Gerät hat Netz. Prüfung am Gerät: *Mehr → Funk-Updates (OTA) → Nach Funk-Update suchen*. Steht dort „Keine neuere Ausgabe", ist der aktuelle Stand schon geladen |
@@ -284,4 +317,4 @@ beiden Wegen.
 - **Funk-Updates (OTA, ab Build 14):** beim Start fragt die App **im Hintergrund** bei `u.expo.dev` nach, ob auf dem Kanal `preview` eine neuere Ausgabe für die Laufzeit-Version `1.0.0` liegt. `EXUpdatesLaunchWaitMs = 0` ⇒ der Start wird dafür **nie** angehalten; eine gefundene Ausgabe wird beim nächsten Start geladen. Übertragen werden nur JS-Code und Assets, kein nativer Code. Ohne Netz passiert schlicht nichts – die eingebettete Fassung läuft.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**155 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**156 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
