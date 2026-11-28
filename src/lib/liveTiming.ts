@@ -26,6 +26,8 @@ const USER_AGENT = 'BestHTTP';
 const ORIGIN = 'https://livetiming.formula1.com';
 /** Sticky-Cookies des AWS Load Balancers – ohne sie: HTTP 404 beim Upgrade. */
 const STICKY_COOKIES = ['AWSALBCORS', 'AWSALB', 'AWSALBTG', 'AWSALBTGAMS'];
+/** Wie lange ein einzelner Long-Poll-GET höchstens hängen darf, bevor neu gefragt wird. */
+const POLL_GET_TIMEOUT_MS = 45000;
 const RECORD_SEPARATOR = '\u001e';
 
 /** Kanäle, die ohne F1-TV-Abo geliefert werden */
@@ -435,6 +437,16 @@ export class LiveTimingClient {
   private generation = 0;
   /** Löst die Wartezeit zwischen zwei Versuchen vorzeitig auf. */
   private wakeUp: (() => void) | null = null;
+  /** Transport, der die Daten bringt: '' = noch keiner, 'ws', 'poll' (HTTP). */
+  transport: '' | 'ws' | 'poll' = '';
+  /** Nur für Tests: alternativer WebSocket-Konstruktor (sonst der globale). */
+  wsCtor: any = null;
+  /** Nur für Tests: alternatives fetch für das Polling (sonst requestWithTimeout). */
+  pollFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
+  /** WebSocket-Fehlversuche im aktuellen Zyklus; ab 1 spricht der Klient HTTP. */
+  private wsFailStreak = 0;
+  /** Stoppsignal für die laufende Polling-Schleife. */
+  private pollStop: { stop: boolean } | null = null;
   private cookie = '';
   /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
   fallbackUrl: string | null = null;
@@ -514,10 +526,20 @@ export class LiveTimingClient {
     this.blocked = false;
     this.mirrorDown = false;
     this.backupFailures = 0;
+    this.stopPoll();
     await this.beginConnect(reason);
   }
 
   private async beginConnect(reason: string): Promise<void> {
+    // Hygiene: eine noch wartende alte Schleife wird sofort geweckt und endet,
+    // weil ihre Generation jetzt ungültig ist – früher schlief sie bis zu 15 s
+    // weiter und zählte parallel mit (doppelte „Versuche" in der Diagnose).
+    const wake = this.wakeUp;
+    this.wakeUp = null;
+    if (wake) wake();
+    this.stopPoll();
+    this.wsFailStreak = 0;
+    this.transport = '';
     this.stopRequested = false;
     this.attempts = 0;
     this.directDetail = '';
@@ -551,6 +573,9 @@ export class LiveTimingClient {
     this.stopRequested = true;
     this.clearTimers();
     this.stopBackup();
+    this.stopPoll();
+    this.wsFailStreak = 0;
+    this.transport = '';
     if (this.emitTimer) {
       clearTimeout(this.emitTimer);
       this.emitTimer = null;
@@ -588,7 +613,7 @@ export class LiveTimingClient {
       this.attempts += 1;
       const attempt = this.attempts;
       try {
-        const ok = await this.connectOnce(WS_URL_VARIANTS[(attempt - 1) % WS_URL_VARIANTS.length]);
+        const ok = await this.connectOnce(WS_URL_VARIANTS[(attempt - 1) % WS_URL_VARIANTS.length], gen);
         if (ok) {
           this.directDetail = '';
           this.lastError = '';
@@ -691,7 +716,130 @@ export class LiveTimingClient {
     return { token, cookie, hubUrl: String(data?.url ?? '').trim() };
   }
 
-  private connectOnce(suffix: string): Promise<boolean> {
+  /** Beendet eine laufende Polling-Schleife, falls vorhanden. */
+  private stopPoll(): void {
+    const s = this.pollStop;
+    if (s) s.stop = true;
+    this.pollStop = null;
+  }
+
+  /** Zerlegt eine Polling-Antwort in SignalR-Frames (Getrennt durch 0x1E). */
+  private async pollChunks(res: any): Promise<any[]> {
+    const text = String(await res.text());
+    const out: any[] = [];
+    for (const part of text.split(RECORD_SEPARATOR)) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      try {
+        out.push(JSON.parse(trimmed));
+      } catch {
+        /* unvollständiges Frame überspringen */
+      }
+    }
+    return out;
+  }
+
+  /**
+   * SignalR-Long-Polling: Frames per fetch-GET, Senden per POST – derselbe
+   * Pfad, dieselben Cookies wie negotiate. Diese Route funktioniert nachweislich
+   * auch dann, wenn das WebSocket-Upgrade stirbt (Diagnose: „WebSocket-Fehler"
+   * bei gelungenem negotiate – Stand 28.11.2026).
+   */
+  private async pollTransport(
+    token: string,
+    cookie: string,
+    hubUrl: string,
+    gen: number,
+  ): Promise<boolean> {
+    const hubRaw = String(hubUrl ?? '');
+    const hub = hubRaw.startsWith('/') ? hubRaw : `/signalrcore/${hubRaw}`;
+    const pollUrl = `${ORIGIN}${hub.includes('?') ? hub : `${hub}?hub=Streaming`}&id=${encodeURIComponent(token)}`;
+    const headers: Record<string, string> = {
+      'User-Agent': USER_AGENT,
+      Origin: ORIGIN,
+      ...(cookie ? { Cookie: cookie } : {}),
+    };
+    const state = { stop: false };
+    this.pollStop = state;
+    const req = this.pollFetch
+      ? (u: string, i: any, ms: number) => this.pollFetch!(u, i, ms)
+      : (u: string, i: any, ms: number) => requestWithTimeout(u, i, ms);
+    const first = await req(pollUrl, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
+    if (!first.ok) throw new Error(`Polling: HTTP ${first.status}`);
+    const msgs = await this.pollChunks(first);
+    if (!msgs.some((m) => m?.type === 0)) {
+      throw new Error('Polling: kein Handshake in der ersten Antwort');
+    }
+    await req(
+      pollUrl,
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'text/plain;charset=UTF-8' },
+        body:
+          JSON.stringify({ type: 1, invocationId: '1', target: 'Subscribe', arguments: [TOPICS] }) +
+          RECORD_SEPARATOR,
+      },
+      8000,
+    );
+    this.transport = 'poll';
+    this.setPartial({
+      connected: true,
+      connecting: false,
+      status: 'live',
+      detail: `${TOPICS.length} Kanäle abonniert (Polling)`,
+      connects: this.connects + 1,
+      startedAt: this.startedAt ?? Date.now(),
+    });
+    for (const m of msgs) {
+      if (m?.type === 0) continue;
+      try {
+        this.handleFrame(m);
+      } catch {
+        /* Einzelframe darf Polling nicht töten */
+      }
+    }
+    void this.pollLoop(state, pollUrl, headers, gen, req);
+    return true;
+  }
+
+  /** Holt Frames, bis der Server schließt, Stop kommt oder die Generation wechselt. */
+  private async pollLoop(
+    state: { stop: boolean },
+    pollUrl: string,
+    headers: Record<string, string>,
+    gen: number,
+    req: (u: string, i: any, ms: number) => Promise<any>,
+  ): Promise<void> {
+    while (!state.stop && !this.stopRequested && gen === this.generation) {
+      try {
+        const res = await req(pollUrl, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
+        if (res.status === 204) break; // Server schließt die Verbindung sauber
+        if (!res.ok) throw new Error(`Polling: HTTP ${res.status}`);
+        for (const m of await this.pollChunks(res)) {
+          try {
+            this.handleFrame(m);
+          } catch {
+            /* Einzelframe überspringen */
+          }
+        }
+      } catch (e: any) {
+        const msg = String(e?.message ?? e);
+        if (/Zeitüberschreitung|timeout/i.test(msg)) continue; // Long-Poll hielt nur länger
+        break;
+      }
+    }
+    if (state.stop || this.stopRequested || gen !== this.generation) return;
+    // Polling ist gestorben: gleiches Verhalten wie ein WebSocket-Trenner
+    this.connected = false;
+    this.lastError = 'Polling abgerissen';
+    this.setPartial({ connecting: true, status: 'verbinde', detail: 'Polling abgerissen – verbinde neu' });
+    this.startBackup('warm');
+    setTimeout(() => {
+      if (!this.stopRequested && gen === this.generation) void this.connectLoop(gen);
+    }, 2000);
+  }
+
+  private connectOnce(suffix: string, gen: number): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
       let settled = false;
       let handshakeDone = false;
@@ -706,6 +854,7 @@ export class LiveTimingClient {
           /* ignorieren */
         }
         this.ws = null;
+        this.wsFailStreak += 1;
         reject(
           new Error(
             `Zeitüberschreitung beim Verbindungsaufbau (${Math.round(this.wsConnectTimeoutMs / 1000)} s)`,
@@ -723,12 +872,19 @@ export class LiveTimingClient {
 
       const open = async () => {
         try {
-          const { token, cookie } = await this.negotiate();
+          const { token, cookie, hubUrl } = await this.negotiate();
           if (this.stopRequested) return settle(() => resolve(false));
+          // WebSocket in diesem Zyklus schon gescheitert? Dann spricht der
+          // Klient SignalR über HTTP (Long-Polling) – dieselbe Strecke wie
+          // negotiate, die laut Diagnose auch dann trägt, wenn das Upgrade stirbt.
+          if (this.wsFailStreak > 0) {
+            const ok = await this.pollTransport(token, cookie, hubUrl, gen);
+            return settle(() => resolve(ok));
+          }
           const url = `${WS_URL}${suffix}${encodeURIComponent(token)}`;
           // React Native erlaubt hier einen dritten Parameter mit Headern –
           // die Standard-Typdefinition kennt ihn nicht, deshalb der Cast.
-          const NativeWebSocket = WebSocket as unknown as new (
+          const NativeWebSocket = (this.wsCtor ?? WebSocket) as unknown as new (
             url: string,
             protocols?: string | string[] | null,
             options?: { headers?: Record<string, string> },
@@ -759,6 +915,7 @@ export class LiveTimingClient {
               }
               if (!handshakeDone && typeof msg?.type === 'number' && msg.type === 0) {
                 handshakeDone = true;
+                this.transport = 'ws';
                 // invocationId ist Pflicht, wenn der Server mit einem Snapshot
                 // (type 3) antworten soll – ohne sie gilt es als fire-and-forget.
                 ws.send(
@@ -791,7 +948,10 @@ export class LiveTimingClient {
           };
 
           ws.onerror = (event: any) => {
-            settle(() => reject(new Error(`WebSocket-Fehler ${event?.message ?? ''}`.trim())));
+            settle(() => {
+              this.wsFailStreak += 1;
+              reject(new Error(`WebSocket-Fehler ${event?.message ?? ''}`.trim()));
+            });
           };
 
           ws.onclose = (event: any) => {
@@ -801,7 +961,10 @@ export class LiveTimingClient {
             this.connecting = false;
             if (this.pingTimer) clearInterval(this.pingTimer);
             if (!settled) {
-              settle(() => reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120))));
+              settle(() => {
+                this.wsFailStreak += 1;
+                reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120)));
+              });
             } else if (!this.stopRequested) {
               this.setPartial({ status: 'verbinde', connecting: true, detail: 'Verbindung verloren' });
               // Datenfluss halten, während neu verbunden wird

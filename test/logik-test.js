@@ -462,6 +462,20 @@ test('soundValueFor: Datei bzw. default', () => {
 check('Race-Control-Zeit wird Wiener Zeit', st.raceControl[0].local === '18:00:00');
 
 /* ---------------- Wetter-Fallback (Open-Meteo) ---------------- */
+// Die Erinnerungslogik importiert expo-notifications, react-native und AsyncStorage.
+// Unter Node werden diese drei Module durch Stubs aus test/stubs ersetzt, damit
+// leadMinutesFor / shouldRemind / decorateSession echt getestet werden können.
+const Module = require('module');
+const nodePath = require('path');
+const nodeFs = require('fs');
+const STUB_DIR = nodePath.join(__dirname, 'stubs');
+const origResolve = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  const stub = nodePath.join(STUB_DIR, String(request).replace(/\//g, '__') + '.js');
+  if (nodeFs.existsSync(stub)) return stub;
+  return origResolve.call(this, request, ...rest);
+};
+
 const meteo = require('/tmp/tsout/pitwall/meteo.js');
 test('Open-Meteo-Mapping: Luft/Wind/Regen/Quelle', () => {
   const w = meteo.mapOpenMeteo({ current: { temperature_2m: 24.53, relative_humidity_2m: 41, pressure_msl: 1013.2, wind_speed_10m: 8.6, wind_direction_10m: 92, precipitation: 0 } });
@@ -493,20 +507,6 @@ test('Vorbeifahrt (Doppler) ist der Standard-Ton, Motorengeräusch bleibt wählb
 });
 
 console.log('\n=== 12. Vorlaufzeiten (inkl. Trainings) ===');
-
-// Die Erinnerungslogik importiert expo-notifications, react-native und AsyncStorage.
-// Unter Node werden diese drei Module durch Stubs aus test/stubs ersetzt, damit
-// leadMinutesFor / shouldRemind / decorateSession echt getestet werden können.
-const Module = require('module');
-const nodePath = require('path');
-const nodeFs = require('fs');
-const STUB_DIR = nodePath.join(__dirname, 'stubs');
-const origResolve = Module._resolveFilename;
-Module._resolveFilename = function (request, ...rest) {
-  const stub = nodePath.join(STUB_DIR, String(request).replace(/\//g, '__') + '.js');
-  if (nodeFs.existsSync(stub)) return stub;
-  return origResolve.call(this, request, ...rest);
-};
 
 const notif = require('/tmp/tsout/notifications.js');
 const dec = require('/tmp/tsout/decorate.js');
@@ -1218,6 +1218,134 @@ asyncTest('reconnectNow: sofort neu statt bis zu 15 s warten, ohne Doppelschleif
   }
 });
 
+asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subscribe, Frames)', async () => {
+  // Befund vom 28.11.2026 (iPhone-Diagnose): negotiate gelingt, aber das
+  // WebSocket-Upgrade stirbt („WebSocket-Fehler"). Dann muss derselbe HTTP-Pfad
+  // wie negotiate die Daten holen – SignalR-Long-Polling per fetch.
+  // Hermetisch: wsCtor + pollFetch am Objekt, keine globalen Patches – die
+  // asyncTests dieser Suite laufen parallel.
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.negotiate = async () => ({ token: 'TOK', cookie: 'CK', hubUrl: '/signalrcore/?hub=Streaming' });
+  c.wsCtor = class {
+    constructor() {
+      setTimeout(() => this.onerror?.({ message: '' }), 0); // Upgrade stirbt sofort
+    }
+    send() {}
+    close() {}
+  };
+  const urls = [];
+  const posts = [];
+  let gets = 0;
+  c.pollFetch = async (url, opts) => {
+    if (opts && opts.method === 'POST') {
+      posts.push(String(opts.body));
+      return { ok: true, status: 200, text: async () => '' };
+    }
+    urls.push(String(url));
+    gets += 1;
+    if (gets === 1) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
+    }
+    if (gets === 2) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({ type: 1, target: 'ExtrapolatedClock', arguments: [{ utc: '2026-11-28T15:00:00.000Z' }] }) + '\u001e',
+      };
+    }
+    return new Promise(() => {}); // Long-Poll „hängt" wie beim echten Server
+  };
+  const seen = [];
+  const origFrame = c.handleFrame.bind(c);
+  c.handleFrame = (m) => {
+    seen.push(m);
+    return origFrame(m);
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    void c.start('test');
+    await sleep(900); // Versuch 1 (WS stirbt) + 600 ms Pause + Polling-Aufbau
+    assert.strictEqual(c.connected, true, 'Polling muss live melden');
+    assert.strictEqual(c.transport, 'poll', 'Transport muss poll sein');
+    assert.strictEqual(c.status, 'live');
+    assert.ok(
+      urls.length >= 1 && urls[0].includes('/signalrcore/?hub=Streaming&id=TOK'),
+      `Poll-URL muss den negotiate-Hub nutzen: ${urls[0]}`,
+    );
+    assert.ok(urls[0].startsWith('https://livetiming.formula1.com/'), 'Poll-URL muss am F1-Host bleiben');
+    assert.ok(posts.some((b) => b.includes('"target":"Subscribe"')), 'Subscribe muss per POST raus');
+    await sleep(120);
+    assert.ok(seen.some((m) => m?.target === 'ExtrapolatedClock'), 'Frames aus dem Polling müssen ankommen');
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('Polling: stop() beendet die Route und setzt den Transport zurück', async () => {
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
+  c.wsCtor = class {
+    constructor() {
+      setTimeout(() => this.onerror?.({}), 0);
+    }
+    send() {}
+    close() {}
+  };
+  let gets = 0;
+  c.pollFetch = async (url, opts) => {
+    if (opts && opts.method === 'POST') return { ok: true, status: 200, text: async () => '' };
+    gets += 1;
+    if (gets === 1) return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
+    return new Promise(() => {});
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    void c.start('test');
+    await sleep(900);
+    assert.strictEqual(c.transport, 'poll');
+    c.stop();
+    await sleep(60);
+    assert.strictEqual(c.transport, '', 'stop muss den Transport zurücksetzen');
+    assert.strictEqual(c.status, 'aus');
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('WebSocket bleibt erste Wahl: ein funktionierendes Upgrade wird nicht gepollt', async () => {
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
+  let gets = 0;
+  c.pollFetch = async () => {
+    gets += 1;
+    return { ok: true, status: 200, text: async () => '' };
+  };
+  c.wsCtor = class {
+    constructor() {
+      setTimeout(() => {
+        this.onopen?.({});
+        setTimeout(() => this.onmessage?.({ data: JSON.stringify({ type: 0 }) + '\u001e' }), 0);
+      }, 0);
+    }
+    send() {}
+    close() {}
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    void c.start('test');
+    await sleep(200);
+    assert.strictEqual(c.connected, true, 'funktionierender WebSocket muss verbinden');
+    assert.strictEqual(c.transport, 'ws', 'Transport muss ws bleiben');
+    assert.strictEqual(gets, 0, 'bei funktionierendem WebSocket darf kein Polling laufen');
+  } finally {
+    c.stop();
+  }
+});
+
 asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nicht', async () => {
   // Belegt am 27.11.2026: Ohne Zeitgrenze hing EIN stecken gebliebener
   // WebSocket-Handshake die ganze connectLoop auf – kein Neuversuch, keine
@@ -1233,6 +1361,7 @@ asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nic
   c.fallbackUrl = null;
   c.wsConnectTimeoutMs = 600; // testbar ohne 15 s Wartezeit
   c.negotiate = async () => ({ token: 'TOK123', cookie: '' });
+  c.pollFetch = async () => new Promise(() => {}); // Polling hält sich zurück: dieser Fall prüft nur den WS-Wächter
   try {
     void c.start('waechter-test');
     await new Promise((r) => setTimeout(r, 1600));

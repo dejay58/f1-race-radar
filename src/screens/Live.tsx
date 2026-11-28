@@ -608,7 +608,7 @@ export function LiveScreen({ state }: { state: AppState }) {
 function LiveDiagnose() {
   const c = liveClient;
   const lines = [
-    `Zustand: ${c.status} · Route: ${c.mode === 'fallback' ? 'Spiegel' : 'direkt'} · Backup: ${c.backupMode}`,
+    `Zustand: ${c.status} · Route: ${c.mode === 'fallback' ? 'Spiegel' : c.transport === 'poll' ? 'direkt (Polling)' : 'direkt'} · Backup: ${c.backupMode}`,
     `Versuche: ${c.attempts} · Meldungen: ${c.messages} · Kanäle: ${Object.keys(c.topics).length}`,
     `Feed-Fehler: ${c.lastError || '–'}`,
     `Spiegel: ${!c.fallbackUrl ? 'ausgeschaltet' : c.mirrorDown ? 'offline/nicht nutzbar' : 'eingeschaltet'}`,
