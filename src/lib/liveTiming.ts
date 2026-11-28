@@ -28,6 +28,8 @@ const ORIGIN = 'https://livetiming.formula1.com';
 const STICKY_COOKIES = ['AWSALBCORS', 'AWSALB', 'AWSALBTG', 'AWSALBTGAMS'];
 /** Wie lange ein einzelner Long-Poll-GET höchstens hängen darf, bevor neu gefragt wird. */
 const POLL_GET_TIMEOUT_MS = 45000;
+/** Pause zwischen Automatisierungs-Versuchen, wenn das F1-Abo-Gate erkannt wurde. */
+const GATE_RETRY_MS = 60000;
 /** Empfangsstation für den Diagnose-Beacon (Webspace, Log per .htaccess web-dicht). */
 const DIAG_URL = 'https://radarf1.dronepix.at/f1diag.php';
 /** Zweiter, unabhängiger Empfänger (Pub/Sub, Hosting-Quirks egal). */
@@ -452,6 +454,13 @@ export class LiveTimingClient {
   diagUpdateId = 'embedded';
   /** Beacon erst scharf, wenn die Oberfläche ihn freigibt (Tests bleiben stumm). */
   diagEnabled = false;
+  /**
+   * True, sobald das Muster des F1-Abo-Gates erkannt wurde: negotiate gelingt,
+   * aber jeder Connect-Versuch stirbt (WS-Fehler / Polling-404). Seit Oktober
+   * 2026 liefert der Feed anonym keinerlei Live-Daten mehr – das ist kein
+   * Netz- und kein App-Fehler, und die Anzeige soll das ehrlich sagen.
+   */
+  gate = false;
   /** Nur für Tests: alternativer Fetch für den Diagnose-Beacon. */
   diagFetch: ((url: string, init: any) => Promise<any>) | null = null;
   private diagLast = 0;
@@ -553,6 +562,7 @@ export class LiveTimingClient {
     this.stopPoll();
     this.wsFailStreak = 0;
     this.transport = '';
+    this.gate = false;
     this.stopRequested = false;
     this.attempts = 0;
     this.diag(`beginConnect: ${reason}`);
@@ -638,20 +648,24 @@ export class LiveTimingClient {
         this.lastError = msg.slice(0, 140);
         this.diag(`feed-fehler: ${msg.slice(0, 80)}`);
         const abgewiesen = /403|Forbidden|blocked/i.test(msg);
+        // Gate-Muster: negotiate gelingt, aber der Connect-Versuch läuft in
+        // 404 (Polling) – seit Okt 2026 liefert der Feed anonym nichts mehr.
+        if (!abgewiesen && /Polling: HTTP 404/i.test(msg)) this.gate = true;
         if (abgewiesen) {
           this.blocked = true;
           // Ausweichroute wird Hauptquelle – aufgegeben wird der Direktweg aber
           // NICHT: CloudFront-403er kommen und gehen (CGNAT, Netzwechsel, WLAN).
           this.startBackup('primary');
         }
-        this.directDetail =
-          attempt <= MAX_CONNECT_ATTEMPTS
+        this.directDetail = this.gate
+          ? `F1-Gate: Der Live-Feed ist seit Oktober 2026 abonnentpflichtig – ohne F1-TV-Login kommen anonym keine Live-Daten (connect: 404). Kein Netz-, kein App-Fehler · Versuch ${attempt}, alle ${Math.round(GATE_RETRY_MS / 1000)} s neu`
+          : attempt <= MAX_CONNECT_ATTEMPTS
             ? `Verbinde mit dem F1-Feed (${attempt}. Versuch)`
             : `F1-Feed antwortet nicht${
                 abgewiesen
                   ? ' (403 – dieses Netz wird abgewiesen; anderes Netz versuchen: WLAN ↔ Mobilfunk)'
                   : ''
-              } · Versuch ${attempt}, alle ${Math.round(SLOW_RETRY_MS / 1000)} s neu`;        // Ehrlich, aber ruhig: schnelle Phase = „verbinde", danach „fehler" –
+              } · Versuch ${attempt}, alle ${Math.round(SLOW_RETRY_MS / 1000)} s neu`;
         // die Versuche laufen im Hintergrund weiter, die Meldung ändert sich
         // nur noch alle 15 s (vorher flackerte sie im 3-s-Takt der Abfrage).
         this.setPartial({
@@ -662,7 +676,7 @@ export class LiveTimingClient {
         this.composeAndUpdate();
       }
       if (this.stopRequested || gen !== this.generation) return;
-      await this.sleepOrWake(connectDelayMs(attempt));
+      await this.sleepOrWake(this.gate ? GATE_RETRY_MS : connectDelayMs(attempt));
     }
   }
 

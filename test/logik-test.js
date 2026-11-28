@@ -1411,6 +1411,36 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
   }
 });
 
+asyncTest('F1-Gate: 404-Muster wird erkannt, ehrlich benannt und langsamer wiederholt', async () => {
+  // Seit Oktober 2026 liefert der Feed anonym keine Live-Daten (Abo-Gate).
+  // Die App soll das sagen, statt ewig „Netzfehler" zu murmeln.
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '' });
+  c.wsCtor = class {
+    constructor() {
+      setTimeout(() => this.onerror?.({}), 0);
+    }
+    send() {}
+    close() {}
+  };
+  let gets = 0;
+  c.pollFetch = async () => {
+    gets += 1;
+    return { ok: false, status: 404, text: async () => '' };
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    void c.start('test');
+    await sleep(900);
+    assert.strictEqual(c.gate, true, 'Gate-Muster muss erkannt werden');
+    assert.ok(/F1-Gate/.test(c.detail || ''), `Meldung muss das Gate nennen: ${c.detail}`);
+    assert.ok(/abonnentpflichtig/.test(c.detail || ''), 'Meldung muss die Ursache nennen');
+  } finally {
+    c.stop();
+  }
+});
+
 asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nicht', async () => {
   // Belegt am 27.11.2026: Ohne Zeitgrenze hing EIN stecken gebliebener
   // WebSocket-Handshake die ganze connectLoop auf – kein Neuversuch, keine
