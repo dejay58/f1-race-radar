@@ -1380,7 +1380,11 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
   // Die erste Nicht-404-Antwort muss gewinnen und die Schleife tragen.
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
-  c.negotiate = async () => ({ token: 'TOK', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
+  let neg = 0;
+  c.negotiate = async () => {
+    neg += 1;
+    return { token: 'TOK', cookie: '', hubUrl: '' };
+  };
   c.wsCtor = class {
     constructor() {
       setTimeout(() => this.onerror?.({}), 0);
@@ -1403,7 +1407,9 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
     void c.start('test');
     await sleep(900);
     assert.ok(urls.length >= 2, `Rotationsversuche: ${urls.length}`);
-    assert.ok(urls[1].includes('/signalrcore/?id=TOK'), `zweite Variante muss die Standard-URL sein: ${urls[1]}`);
+    assert.ok(urls[0].includes('/signalrcore/?id=TOK'), `Variante 1: ${urls[0]}`);
+    assert.ok(urls[1].includes('/signalrcore/?hub=Streaming&id=TOK'), `Variante 2: ${urls[1]}`);
+    assert.ok(neg >= 2, `jede Variante braucht ihr eigenes negotiate: ${neg}`);
     assert.strictEqual(c.connected, true, 'Polling muss über die zweite Variante live gehen');
     assert.strictEqual(c.transport, 'poll');
   } finally {
@@ -1411,31 +1417,31 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
   }
 });
 
-asyncTest('F1-Gate: 404-Muster wird erkannt, ehrlich benannt und langsamer wiederholt', async () => {
-  // Seit Oktober 2026 liefert der Feed anonym keine Live-Daten (Abo-Gate).
-  // Die App soll das sagen, statt ewig „Netzfehler" zu murmeln.
+asyncTest('WS-Quick-Tries: nach Upgrade-Fehlschlägen sofort frische Tokens, keine Pause', async () => {
+  // Referenzbefund (livetiming.py): F1 lehnt einen TEIL frisch ausgehandelter
+  // Tokens beim Upgrade mit 404 ab. Deshalb 8 Schnellversuche mit je frischem
+  // Token, bevor die 15-s-Pause greift – sonst wartet man auf ein Loser-Token.
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
-  c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '' });
+  let neg = 0;
+  c.negotiate = async () => {
+    neg += 1;
+    return { token: 'T' + neg, cookie: '', hubUrl: '' };
+  };
   c.wsCtor = class {
     constructor() {
-      setTimeout(() => this.onerror?.({}), 0);
+      setTimeout(() => this.onerror?.({}), 0); // Upgrade stirbt jedes Mal
     }
     send() {}
     close() {}
   };
-  let gets = 0;
-  c.pollFetch = async () => {
-    gets += 1;
-    return { ok: false, status: 404, text: async () => '' };
-  };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     void c.start('test');
-    await sleep(900);
-    assert.strictEqual(c.gate, true, 'Gate-Muster muss erkannt werden');
-    assert.ok(/F1-Gate/.test(c.detail || ''), `Meldung muss das Gate nennen: ${c.detail}`);
-    assert.ok(/abonnentpflichtig/.test(c.detail || ''), 'Meldung muss die Ursache nennen');
+    await sleep(700);
+    assert.ok(neg >= 4, `Quick-Tries brauchen frische Tokens: negotiate=${neg}`);
+    assert.ok(c.quickTries >= 3, `Schnellversuche zählen: ${c.quickTries}`);
+    assert.ok(c.wsFailStreak >= 4, `WS-Fehlschläge zählen: ${c.wsFailStreak}`);
   } finally {
     c.stop();
   }

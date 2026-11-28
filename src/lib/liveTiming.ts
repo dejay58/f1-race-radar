@@ -28,8 +28,10 @@ const ORIGIN = 'https://livetiming.formula1.com';
 const STICKY_COOKIES = ['AWSALBCORS', 'AWSALB', 'AWSALBTG', 'AWSALBTGAMS'];
 /** Wie lange ein einzelner Long-Poll-GET höchstens hängen darf, bevor neu gefragt wird. */
 const POLL_GET_TIMEOUT_MS = 45000;
-/** Pause zwischen Automatisierungs-Versuchen, wenn das F1-Abo-Gate erkannt wurde. */
-const GATE_RETRY_MS = 60000;
+/* F1 lehnt einen Teil frisch ausgehandelter Tokens beim Upgrade mit 404 ab
+   (Referenz-Doku). Deshalb pro Runde mehrere Versuche mit JE FRISCHEM Token,
+   bevor die reguläre Pause greift. */
+const WS_QUICK_TRIES = 8;
 /** Empfangsstation für den Diagnose-Beacon (Webspace, Log per .htaccess web-dicht). */
 const DIAG_URL = 'https://radarf1.dronepix.at/f1diag.php';
 /** Zweiter, unabhängiger Empfänger (Pub/Sub, Hosting-Quirks egal). */
@@ -53,10 +55,15 @@ const TOPICS = [
   'LapCount',
   'TimingData',
   'TeamRadio',
-  // zlib-komprimierte Ströme: Streckenkarte (GPS) und Telemetrie am Auto
-  'PositionZ',
-  'CarDataZ',
 ];
+
+/**
+ * zlib-komprimierte Ströme: Streckenkarte (GPS) und Telemetrie am Auto.
+ * Die Referenz (livetiming.py, F1_LIVE_ENTITLED) abonniert sie NUR mit
+ * F1-TV-Login – anonym kann ein Subscribe darauf den ganzen Snapshot
+ * kosten. Deshalb standardmäßig draußen; `entitled` schaltet sie zu.
+ */
+const ENTITLED_TOPICS = ['PositionZ', 'CarDataZ'];
 
 export type LiveStatus = 'aus' | 'verbinde' | 'live' | 'fehler' | 'blockiert' | 'fallback';
 
@@ -454,13 +461,15 @@ export class LiveTimingClient {
   diagUpdateId = 'embedded';
   /** Beacon erst scharf, wenn die Oberfläche ihn freigibt (Tests bleiben stumm). */
   diagEnabled = false;
-  /**
-   * True, sobald das Muster des F1-Abo-Gates erkannt wurde: negotiate gelingt,
-   * aber jeder Connect-Versuch stirbt (WS-Fehler / Polling-404). Seit Oktober
-   * 2026 liefert der Feed anonym keinerlei Live-Daten mehr – das ist kein
-   * Netz- und kein App-Fehler, und die Anzeige soll das ehrlich sagen.
-   */
-  gate = false;
+  /** F1-TV-Login vorhanden? Dann zusätzlich PositionZ/CarDataZ abonnieren. */
+  entitled = false;
+  /** Schnellversuche mit frischen Tokens, bevor die Pause greift (Referenz: 8). */
+  private quickTries = 0;
+
+  /** Themen dieses Abonnements – anonym ohne die Entitled-Ströme. */
+  private subTopics(): string[] {
+    return this.entitled ? [...TOPICS, ...ENTITLED_TOPICS] : [...TOPICS];
+  }
   /** Nur für Tests: alternativer Fetch für den Diagnose-Beacon. */
   diagFetch: ((url: string, init: any) => Promise<any>) | null = null;
   private diagLast = 0;
@@ -562,7 +571,7 @@ export class LiveTimingClient {
     this.stopPoll();
     this.wsFailStreak = 0;
     this.transport = '';
-    this.gate = false;
+    this.quickTries = 0;
     this.stopRequested = false;
     this.attempts = 0;
     this.diag(`beginConnect: ${reason}`);
@@ -648,18 +657,14 @@ export class LiveTimingClient {
         this.lastError = msg.slice(0, 140);
         this.diag(`feed-fehler: ${msg.slice(0, 80)}`);
         const abgewiesen = /403|Forbidden|blocked/i.test(msg);
-        // Gate-Muster: negotiate gelingt, aber der Connect-Versuch läuft in
-        // 404 (Polling) – seit Okt 2026 liefert der Feed anonym nichts mehr.
-        if (!abgewiesen && /Polling: HTTP 404/i.test(msg)) this.gate = true;
         if (abgewiesen) {
           this.blocked = true;
           // Ausweichroute wird Hauptquelle – aufgegeben wird der Direktweg aber
           // NICHT: CloudFront-403er kommen und gehen (CGNAT, Netzwechsel, WLAN).
           this.startBackup('primary');
         }
-        this.directDetail = this.gate
-          ? `F1-Gate: Der Live-Feed ist seit Oktober 2026 abonnentpflichtig – ohne F1-TV-Login kommen anonym keine Live-Daten (connect: 404). Kein Netz-, kein App-Fehler · Versuch ${attempt}, alle ${Math.round(GATE_RETRY_MS / 1000)} s neu`
-          : attempt <= MAX_CONNECT_ATTEMPTS
+        this.directDetail =
+          attempt <= MAX_CONNECT_ATTEMPTS
             ? `Verbinde mit dem F1-Feed (${attempt}. Versuch)`
             : `F1-Feed antwortet nicht${
                 abgewiesen
@@ -674,9 +679,16 @@ export class LiveTimingClient {
           status: attempt <= MAX_CONNECT_ATTEMPTS ? 'verbinde' : 'fehler',
         });
         this.composeAndUpdate();
+      // Referenzbefund: F1 lehnt einen TEIL frischer Tokens beim Upgrade mit
+      // 404 ab -> sofort mit frischem Token nachlegen (ohne Pause), erst nach
+      // WS_QUICK_TRIES Fehlversuchen greift die reguläre Wartezeit.
+      if (/WebSocket-Fehler|Geschlossen/.test(msg) && this.quickTries < WS_QUICK_TRIES) {
+        this.quickTries += 1;
+        continue;
+      }
       }
       if (this.stopRequested || gen !== this.generation) return;
-      await this.sleepOrWake(this.gate ? GATE_RETRY_MS : connectDelayMs(attempt));
+      await this.sleepOrWake(connectDelayMs(attempt));
     }
   }
 
@@ -819,48 +831,45 @@ export class LiveTimingClient {
    * auch dann, wenn das WebSocket-Upgrade stirbt (Diagnose: „WebSocket-Fehler"
    * bei gelungenem negotiate – Stand 28.11.2026).
    */
-  private async pollTransport(
-    token: string,
-    cookie: string,
-    hubUrl: string,
-    gen: number,
-  ): Promise<boolean> {
-    const hubRaw = String(hubUrl ?? '');
-    const hub = hubRaw.startsWith('/') ? hubRaw : `/signalrcore/${hubRaw}`;
-    const headers: Record<string, string> = {
-      'User-Agent': USER_AGENT,
-      Origin: ORIGIN,
-      ...(cookie ? { Cookie: cookie } : {}),
-    };
-    const state = { stop: false };
-    this.pollStop = state;
+  private async pollTransport(gen: number): Promise<boolean> {
     const req = this.pollFetch
       ? (u: string, i: any, ms: number) => this.pollFetch!(u, i, ms)
       : (u: string, i: any, ms: number) => requestWithTimeout(u, i, ms);
+    const state = { stop: false };
+    this.pollStop = state;
     // 404 heißt beim F1-Hub: Token/Backend passen nicht zusammen. Mögliche
     // Ursachen: fehlende Sticky-Cookie (iOS versteckt Set-Cookie vor fetch)
     // ODER eine andere Hub-URL-Variante. Deshalb: Varianten der Reihe nach
     // probieren, die erste Nicht-404-Antwort gewinnt. Befund Gerät 28.11.2026:
     // „Polling: HTTP 404" bei gelungenem negotiate.
     const sep = (h: string) => (h.includes('?') ? '&' : '?');
-    const varianten = Array.from(
-      new Set([
-        `${ORIGIN}${hub}${sep(hub)}id=`,
-        `${ORIGIN}/signalrcore/?hub=Streaming&id=`,
-        `${ORIGIN}/signalrcore/?id=`,
-        `${ORIGIN}${hub}${sep(hub)}hub=Streaming&id=`,
-      ]),
-    );
-    this.diag(
-      `poll-start: cookie=${cookie ? 'ja' : 'NEIN'} hub=${hubRaw || 'leer'} varianten=${varianten.length}`,
-      true,
-    );
     let first: any = null;
-    let pollUrl = varianten[0];
+    let pollUrl = '';
     let letzterStatus = 0;
+    let cookie = '';
     const koerper: string[] = [];
-    for (const v of varianten) {
-      const cand = `${v}${encodeURIComponent(token)}`;
+    // Referenzprinzip: F1 lehnt einen Teil frischer Tokens mit 404 ab ->
+    // JEDE Variante bekommt ihr EIGENES negotiate (frisches Token + Cookie).
+    for (const hubVorlage of [null, '/signalrcore/?hub=Streaming', '/signalrcore/']) {
+      let token = '';
+      try {
+        const neg = await this.negotiate();
+        token = neg.token;
+        cookie = neg.cookie;
+        const hubRaw = String(neg.hubUrl ?? '');
+        const hub = hubVorlage ?? (hubRaw.startsWith('/') ? hubRaw : `/signalrcore/${hubRaw}`);
+        var candBase = `${ORIGIN}${hub}${sep(hub)}`;
+      } catch (e: any) {
+        koerper.push(`negotiate: ${String(e?.message ?? e).slice(0, 60)}`);
+        continue;
+      }
+      const headers: Record<string, string> = {
+        'User-Agent': USER_AGENT,
+        Origin: ORIGIN,
+        ...(cookie ? { Cookie: cookie } : {}),
+      };
+      const cand = `${candBase}id=${encodeURIComponent(token)}`;
+      this.diag(`poll-start: cookie=${cookie ? 'ja' : 'NEIN'} hub=${hubVorlage ?? 'negotiate'} url=${cand.slice(8, 64)}`, true);
       const res = await req(cand, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
       letzterStatus = res.status;
       if (res.status === 404 && typeof res.text === 'function') {
@@ -881,11 +890,16 @@ export class LiveTimingClient {
     }
     if (!first) {
       this.diag(
-        `poll-404: alle ${varianten.length} Varianten, cookie=${cookie ? 'ja' : 'NEIN'} · Body: ${koerper[0] || 'leer'}`,
+        `poll-404: alle Varianten mit frischen Tokens, cookie=${cookie ? 'ja' : 'NEIN'} · Body: ${koerper[0] || 'leer'}`,
         true,
       );
       throw new Error(`Polling: HTTP ${letzterStatus} (alle URL-Varianten)`);
     }
+    const headers: Record<string, string> = {
+      'User-Agent': USER_AGENT,
+      Origin: ORIGIN,
+      ...(cookie ? { Cookie: cookie } : {}),
+    };
     if (!first.ok) throw new Error(`Polling: HTTP ${first.status}`);
     const msgs = await this.pollChunks(first);
     if (!msgs.some((m) => m?.type === 0)) {
@@ -995,15 +1009,15 @@ export class LiveTimingClient {
 
       const open = async () => {
         try {
-          const { token, cookie, hubUrl } = await this.negotiate();
-          if (this.stopRequested) return settle(() => resolve(false));
-          // WebSocket in diesem Zyklus schon gescheitert? Dann spricht der
+          // WebSocket in diesem Zyklus mehrfach gescheitert? Dann spricht der
           // Klient SignalR über HTTP (Long-Polling) – dieselbe Strecke wie
           // negotiate, die laut Diagnose auch dann trägt, wenn das Upgrade stirbt.
-          if (this.wsFailStreak > 0) {
-            const ok = await this.pollTransport(token, cookie, hubUrl, gen);
+          if (this.wsFailStreak >= WS_QUICK_TRIES) {
+            const ok = await this.pollTransport(gen);
             return settle(() => resolve(ok));
           }
+          const { token, cookie } = await this.negotiate();
+          if (this.stopRequested) return settle(() => resolve(false));
           const url = `${WS_URL}${suffix}${encodeURIComponent(token)}`;
           // React Native erlaubt hier einen dritten Parameter mit Headern –
           // die Standard-Typdefinition kennt ihn nicht, deshalb der Cast.
@@ -1047,14 +1061,14 @@ export class LiveTimingClient {
                     type: 1,
                     invocationId: '1',
                     target: 'Subscribe',
-                    arguments: [TOPICS],
+                    arguments: [this.subTopics()],
                   }) + RECORD_SEPARATOR,
                 );
                 this.setPartial({
                   connected: true,
                   connecting: false,
                   status: 'live',
-                  detail: `${TOPICS.length} Kanäle abonniert`,
+                  detail: `${this.subTopics().length} Kanäle abonniert`,
                   connects: this.connects + 1,
                   startedAt: this.startedAt ?? Date.now(),
                 });
