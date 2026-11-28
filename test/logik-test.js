@@ -1346,6 +1346,33 @@ asyncTest('WebSocket bleibt erste Wahl: ein funktionierendes Upgrade wird nicht 
   }
 });
 
+asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async () => {
+  // Der Beacon ist die fern lesbare Blackbox: ohne ihn bleibt jede Leerstand-
+  // Ursache am Gerät eine Vermutung (Anwenderwunsch vom 28.11.2026).
+  const c = new lt.LiveTimingClient();
+  c.diagUpdateId = '01a222e6';
+  const posts = [];
+  c.diagFetch = async (url, init) => {
+    posts.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    return { ok: true, status: 204 };
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    c.diag('erster Zustand');
+    c.diag('zweiter Zustand'); // innerhalb von 10 s: muss gedrosselt werden
+    await sleep(30);
+    assert.strictEqual(posts.length, 1, `Drossel: nur ein Paket, gesehen ${posts.length}`);
+    assert.ok(posts[0].url.includes('f1diag.php'), 'Beacon muss die Empfangsstation ansteuern');
+    assert.strictEqual(posts[0].body.upd, '01a222e6', 'Update-Kennung muss mit');
+    assert.strictEqual(posts[0].body.note, 'erster Zustand');
+    c.diag('Einzelmeldung', true); // force ignoriert die Drossel
+    await sleep(20);
+    assert.strictEqual(posts.length, 2, 'force muss sofort senden');
+  } finally {
+    c.stop();
+  }
+});
+
 asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nicht', async () => {
   // Belegt am 27.11.2026: Ohne Zeitgrenze hing EIN stecken gebliebener
   // WebSocket-Handshake die ganze connectLoop auf – kein Neuversuch, keine

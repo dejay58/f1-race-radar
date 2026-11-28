@@ -28,6 +28,9 @@ const ORIGIN = 'https://livetiming.formula1.com';
 const STICKY_COOKIES = ['AWSALBCORS', 'AWSALB', 'AWSALBTG', 'AWSALBTGAMS'];
 /** Wie lange ein einzelner Long-Poll-GET höchstens hängen darf, bevor neu gefragt wird. */
 const POLL_GET_TIMEOUT_MS = 45000;
+/** Empfangsstation für den Diagnose-Beacon (Webspace, Log per .htaccess web-dicht). */
+const DIAG_URL = 'https://radarf1.dronepix.at/f1diag.php';
+const DIAG_KEY = '***alter-Diagnose-Schluessel***';
 const RECORD_SEPARATOR = '\u001e';
 
 /** Kanäle, die ohne F1-TV-Abo geliefert werden */
@@ -443,6 +446,11 @@ export class LiveTimingClient {
   wsCtor: any = null;
   /** Nur für Tests: alternatives fetch für das Polling (sonst requestWithTimeout). */
   pollFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
+  /** Kennung des laufenden Funk-Updates (von der Oberfläche gesetzt), für den Beacon. */
+  diagUpdateId = 'embedded';
+  /** Nur für Tests: alternativer Fetch für den Diagnose-Beacon. */
+  diagFetch: ((url: string, init: any) => Promise<any>) | null = null;
+  private diagLast = 0;
   /** WebSocket-Fehlversuche im aktuellen Zyklus; ab 1 spricht der Klient HTTP. */
   private wsFailStreak = 0;
   /** Stoppsignal für die laufende Polling-Schleife. */
@@ -527,6 +535,7 @@ export class LiveTimingClient {
     this.mirrorDown = false;
     this.backupFailures = 0;
     this.stopPoll();
+    this.diag('reconnectNow von Hand', true);
     await this.beginConnect(reason);
   }
 
@@ -542,6 +551,7 @@ export class LiveTimingClient {
     this.transport = '';
     this.stopRequested = false;
     this.attempts = 0;
+    this.diag(`beginConnect: ${reason}`);
     this.directDetail = '';
     this.lastError = '';
     const gen = (this.generation += 1);
@@ -622,6 +632,7 @@ export class LiveTimingClient {
       } catch (e: any) {
         const msg = String(e?.message ?? e);
         this.lastError = msg.slice(0, 140);
+        this.diag(`feed-fehler: ${msg.slice(0, 80)}`);
         const abgewiesen = /403|Forbidden|blocked/i.test(msg);
         if (abgewiesen) {
           this.blocked = true;
@@ -723,6 +734,47 @@ export class LiveTimingClient {
     this.pollStop = null;
   }
 
+  /**
+   * Diagnose-Beacon: schickt den Verbindungszustand an die Empfangsstation auf
+   * dem Webspace (f1diag.php), damit die Ursache von Leerständen am Gerät
+   * fern lesbar ist – ausdrücklich vom Anwender gewünscht (28.11.2026).
+   * Gedrosselt auf höchstens ein Paket pro 10 s, `force` für Einzelmeldungen.
+   * Der Beacon darf die Verbindung niemals stören: Fehler werden verschluckt.
+   */
+  diag(note: string, force = false): void {
+    const now = Date.now();
+    if (!force && now - this.diagLast < 10000) return;
+    this.diagLast = now;
+    const payload = {
+      key: DIAG_KEY,
+      note: note.slice(0, 120),
+      t: new Date().toISOString(),
+      upd: this.diagUpdateId,
+      status: this.status,
+      transport: this.transport,
+      mode: this.mode,
+      attempts: this.attempts,
+      messages: this.messages,
+      kanaele: Object.keys(this.topics).length,
+      lastError: String(this.lastError || '').slice(0, 140),
+      detail: String(this.detail || '').slice(0, 140),
+      blocked: !!this.blocked,
+      mirror: !!this.mirrorDown,
+      backupFails: this.backupFailures,
+    };
+    const send = this.diagFetch ?? ((u: string, i: any) => fetch(u, i));
+    try {
+      const p = send(DIAG_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (p && typeof (p as any).catch === 'function') (p as any).catch(() => {});
+    } catch {
+      /* Beacon ist Beiwerk – nie die Verbindung gefährden */
+    }
+  }
+
   /** Zerlegt eine Polling-Antwort in SignalR-Frames (Getrennt durch 0x1E). */
   private async pollChunks(res: any): Promise<any[]> {
     const text = String(await res.text());
@@ -782,6 +834,7 @@ export class LiveTimingClient {
       8000,
     );
     this.transport = 'poll';
+    this.diag('live per polling');
     this.setPartial({
       connected: true,
       connecting: false,
@@ -832,6 +885,7 @@ export class LiveTimingClient {
     // Polling ist gestorben: gleiches Verhalten wie ein WebSocket-Trenner
     this.connected = false;
     this.lastError = 'Polling abgerissen';
+    this.diag('polling abgerissen');
     this.setPartial({ connecting: true, status: 'verbinde', detail: 'Polling abgerissen – verbinde neu' });
     this.startBackup('warm');
     setTimeout(() => {
@@ -916,6 +970,7 @@ export class LiveTimingClient {
               if (!handshakeDone && typeof msg?.type === 'number' && msg.type === 0) {
                 handshakeDone = true;
                 this.transport = 'ws';
+                this.diag('live per websocket');
                 // invocationId ist Pflicht, wenn der Server mit einem Snapshot
                 // (type 3) antworten soll – ohne sie gilt es als fire-and-forget.
                 ws.send(
