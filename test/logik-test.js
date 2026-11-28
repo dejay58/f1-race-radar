@@ -1350,6 +1350,7 @@ asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async
   // Der Beacon ist die fern lesbare Blackbox: ohne ihn bleibt jede Leerstand-
   // Ursache am Gerät eine Vermutung (Anwenderwunsch vom 28.11.2026).
   const c = new lt.LiveTimingClient();
+  c.diagEnabled = true;
   c.diagUpdateId = '01a222e6';
   const posts = [];
   c.diagFetch = async (url, init) => {
@@ -1361,13 +1362,14 @@ asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async
     c.diag('erster Zustand');
     c.diag('zweiter Zustand'); // innerhalb von 10 s: muss gedrosselt werden
     await sleep(30);
-    assert.strictEqual(posts.length, 1, `Drossel: nur ein Paket, gesehen ${posts.length}`);
-    assert.ok(posts[0].url.includes('f1diag.php'), 'Beacon muss die Empfangsstation ansteuern');
+    assert.strictEqual(posts.length, 2, `Drossel: ein Ereignis = zwei Empfaenger, gesehen ${posts.length}`);
+    assert.ok(posts[0].url.includes('ntfy.sh'), 'Beacon muss den Pub/Sub-Empfaenger ansteuern');
+    assert.ok(posts[1].url.includes('f1diag.php'), 'Beacon muss die Webspace-Station ansteuern');
     assert.strictEqual(posts[0].body.upd, '01a222e6', 'Update-Kennung muss mit');
     assert.strictEqual(posts[0].body.note, 'erster Zustand');
     c.diag('Einzelmeldung', true); // force ignoriert die Drossel
     await sleep(20);
-    assert.strictEqual(posts.length, 2, 'force muss sofort senden');
+    assert.strictEqual(posts.length, 4, 'force muss sofort senden');
   } finally {
     c.stop();
   }

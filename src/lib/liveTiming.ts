@@ -30,6 +30,8 @@ const STICKY_COOKIES = ['AWSALBCORS', 'AWSALB', 'AWSALBTG', 'AWSALBTGAMS'];
 const POLL_GET_TIMEOUT_MS = 45000;
 /** Empfangsstation für den Diagnose-Beacon (Webspace, Log per .htaccess web-dicht). */
 const DIAG_URL = 'https://radarf1.dronepix.at/f1diag.php';
+/** Zweiter, unabhängiger Empfänger (Pub/Sub, Hosting-Quirks egal). */
+const DIAG_NTFY = 'https://ntfy.sh/***Kanalname-entfernt***';
 const DIAG_KEY = '***alter-Diagnose-Schluessel***';
 const RECORD_SEPARATOR = '\u001e';
 
@@ -448,6 +450,8 @@ export class LiveTimingClient {
   pollFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
   /** Kennung des laufenden Funk-Updates (von der Oberfläche gesetzt), für den Beacon. */
   diagUpdateId = 'embedded';
+  /** Beacon erst scharf, wenn die Oberfläche ihn freigibt (Tests bleiben stumm). */
+  diagEnabled = false;
   /** Nur für Tests: alternativer Fetch für den Diagnose-Beacon. */
   diagFetch: ((url: string, init: any) => Promise<any>) | null = null;
   private diagLast = 0;
@@ -742,6 +746,7 @@ export class LiveTimingClient {
    * Der Beacon darf die Verbindung niemals stören: Fehler werden verschluckt.
    */
   diag(note: string, force = false): void {
+    if (!this.diagEnabled) return;
     const now = Date.now();
     if (!force && now - this.diagLast < 10000) return;
     this.diagLast = now;
@@ -763,15 +768,18 @@ export class LiveTimingClient {
       backupFails: this.backupFailures,
     };
     const send = this.diagFetch ?? ((u: string, i: any) => fetch(u, i));
-    try {
-      const p = send(DIAG_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (p && typeof (p as any).catch === 'function') (p as any).catch(() => {});
-    } catch {
-      /* Beacon ist Beiwerk – nie die Verbindung gefährden */
+    const init = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    };
+    for (const ziel of [DIAG_NTFY, DIAG_URL]) {
+      try {
+        const p = send(ziel, init);
+        if (p && typeof (p as any).catch === 'function') (p as any).catch(() => {});
+      } catch {
+        /* Beacon ist Beiwerk – nie die Verbindung gefährden */
+      }
     }
   }
 

@@ -101,6 +101,7 @@ export function LiveScreen({ state }: { state: AppState }) {
   useEffect(() => {
     try {
       liveClient.diagUpdateId = Updates.updateId ? String(Updates.updateId).slice(0, 8) : 'embedded';
+      liveClient.diagEnabled = true; // Blackbox scharf schalten (Anwenderwunsch)
     } catch {
       /* Beacon bleibt ohne Kennung – Verbindung geht vor */
     }
