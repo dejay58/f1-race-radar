@@ -844,10 +844,21 @@ export class LiveTimingClient {
     let first: any = null;
     let pollUrl = varianten[0];
     let letzterStatus = 0;
+    const koerper: string[] = [];
     for (const v of varianten) {
       const cand = `${v}${encodeURIComponent(token)}`;
       const res = await req(cand, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
       letzterStatus = res.status;
+      if (res.status === 404 && typeof res.text === 'function') {
+        // Wer antwortet da? CloudFront, SignalR oder eine Netz-Middlebox –
+        // die Antwortseite verrät es (Befundaufnahme vom 28.11.2026).
+        try {
+          koerper.push(String(await res.text()).replace(/\s+/g, ' ').slice(0, 180));
+        } catch {
+          koerper.push('(Body nicht lesbar)');
+        }
+        continue;
+      }
       if (res.status !== 404) {
         first = res;
         pollUrl = cand;
@@ -855,7 +866,10 @@ export class LiveTimingClient {
       }
     }
     if (!first) {
-      this.diag(`poll-404: alle ${varianten.length} Varianten, cookie=${cookie ? 'ja' : 'NEIN'}`, true);
+      this.diag(
+        `poll-404: alle ${varianten.length} Varianten, cookie=${cookie ? 'ja' : 'NEIN'} · Body: ${koerper[0] || 'leer'}`,
+        true,
+      );
       throw new Error(`Polling: HTTP ${letzterStatus} (alle URL-Varianten)`);
     }
     if (!first.ok) throw new Error(`Polling: HTTP ${first.status}`);
