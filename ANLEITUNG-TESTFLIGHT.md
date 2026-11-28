@@ -36,7 +36,8 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Update 6 | 28.11.2026 19:18 · `01a2235a` · `cce4fc3` · Beacon nur in der App scharf + ntfy.sh als zweiter Empfänger |
 | Update 7 | 28.11.2026 19:4x · `01a22361` · `7facfc4` · Polling-404: Rotation über URL-Varianten + Cookie-Lage im Beacon |
 | Update 8 | 28.11.2026 19:5x · `01a22367` · `d7bfcbb` · Beacon schickt den 404-Antworttext (Wer blockt?) |
-| Update 9 | 28.11.2026 20:1x · `01a22374` · `c674705` · **F1-Gate-Meldung**: Abo-Pflicht wird klar benannt, Automatik-Retry 60 s |
+| Update 9 | 28.11.2026 20:1x · `01a22374` · `c674705` · Gate-Meldung (**Fehlschluss**, in Update 10 zurückgezogen) |
+| Update 10 | 28.11.2026 20:4x · `01a2237c` · `23464cd` · **Protokoll nach Referenz**: 8 WS-Quick-Tries mit je frischem Token, eigenes negotiate je Poll-Variante, `PositionZ`/`CarDataZ` nur mit F1-TV-Abo |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -99,13 +100,17 @@ derselbe Aufruf durchgehen. Eine IP-Blockade lässt sich nicht wegprogrammieren.
    HTTP-Strecke, die den Verbindungsaufbau bereits trägt. Die Kachel *Verbindung* zeigt dann
    Route **„direkt (Polling)“**. Das ist kein Fehler, sondern die aktive Rettungsroute.
 
-### Das F1-Gate: Live-Daten sind seit Oktober 2026 abonnentpflichtig
+### Der 404-Beim-Upgrade-Befund (und die zurückgezogene Gate-Theorie)
 
-Endgültiger Befund vom 28.11.2026 (Blackbox-Pakete vom Gerät + unabhängige Open-Source-
-Projekte): Formula 1 hat den freien Live-Feed Mitte/Ende Oktober 2026 hinter ein **F1-TV-Abo**
- geschaltet. `negotiate` bleibt offen (HTTP 200), jeder Connect-Versuch läuft anonym in **404** –
- von jedem Netz, jedem Gerät, jedem Tool weltweit. Positionen/Telemetrie gingen schon vorher nur
-an authentifizierte Verbindungen (`Authorization: Bearer <F1-TV-Token>`).
+Update 9 behauptete ein komplettes Abo-Gate – **das war ein Fehlschluss** und wurde in
+Update 10 zurückgezogen. Die belastbare Referenz (`f1-reminder/app/livetiming.py`, seit Jahren
+im Feldeinsatz) nennt die wahre Ursache: *„F1 lehnt einen Teil der frisch ausgehandelten Tokens
+beim Upgrade mit HTTP 404 ab. Deshalb wird mehrfach neu verhandelt und zwischen den beiden
+URL-Varianten gewechselt."* Ein einzelnes Loser-Token erklärte also unsere Einzelversuche.
+Zusätzlich abonnierte die App anonym `PositionZ`/`CarDataZ` – Themen, die laut Referenz nur mit
+F1-TV-Login (`F1_LIVE_ENTITLED`) angefragt werden dürfen und den Snapshot kosten können.
+Update 10 setzt beides um: 8 Schnellversuche mit je frischem Token ohne Pause, eigenes
+negotiate je Poll-URL-Variante, Entitled-Themen nur bei `entitled = true`.
 
 | Weg | Voraussetzung | Stand |
 |---|---|---|
