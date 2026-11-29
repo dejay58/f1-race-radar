@@ -1397,13 +1397,18 @@ asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async
 
 asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', async () => {
   // Geraetebefund 28.11.2026 19:15: negotiate ok, aber Polling-GET = 404.
+  // Befund Update 16 am Geraet (29.11.2026, Rennen Katar): negotiate liefert
+  // KEIN url-Feld (hub=leer) und die Antworttexte der 404 lauten
+  // „No Connection with that ID". Deshalb muss der Rueckfallpfad OHNE
+  // Schraegstrich sein ('/signalrcore', wie das WebSocket) und es wird
+  // zusaetzlich connectionId statt connectionToken probiert.
   // Die erste Nicht-404-Antwort muss gewinnen und die Schleife tragen.
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
   let neg = 0;
   c.negotiate = async () => {
     neg += 1;
-    return { token: 'TOK', cookie: '', hubUrl: '' };
+    return { token: 'TOK', cookie: '', hubUrl: '', connectionId: 'CID' };
   };
   c.wsCtor = class {
     constructor() {
@@ -1427,8 +1432,9 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
     void c.start('test');
     await sleep(900);
     assert.ok(urls.length >= 2, `Rotationsversuche: ${urls.length}`);
-    assert.ok(urls[0].includes('/signalrcore/?id=TOK'), `Variante 1: ${urls[0]}`);
-    assert.ok(urls[1].includes('/signalrcore/?hub=Streaming&id=TOK'), `Variante 2: ${urls[1]}`);
+    assert.ok(urls[0].includes('/signalrcore?id=TOK'), `Variante 1 ohne Schraegstrich: ${urls[0]}`);
+    assert.ok(!urls[0].includes('/signalrcore/?'), `kein Schraegstrich vor dem ?: ${urls[0]}`);
+    assert.ok(urls[1].includes('/signalrcore?id=CID'), `Variante 2 nutzt connectionId: ${urls[1]}`);
     assert.ok(neg >= 2, `jede Variante braucht ihr eigenes negotiate: ${neg}`);
     assert.strictEqual(c.connected, true, 'Polling muss über die zweite Variante live gehen');
     assert.strictEqual(c.transport, 'poll');

@@ -24,6 +24,13 @@ const NEGOTIATE_URL = 'https://livetiming.formula1.com/signalrcore/negotiate?neg
 const WS_URL = 'wss://livetiming.formula1.com/signalrcore';
 /** Seit 2026 verlangt der Hub hub=Streaming, sonst antwortet der Upgrade mit 404. */
 const WS_URL_VARIANTS = ['?hub=Streaming&id=', '?id='] as const;
+/**
+ * Rueckfallpfad fuer das Polling, wenn negotiate kein `url`-Feld liefert.
+ * OHNE Schraegstrich am Ende: '/signalrcore/' ist fuer SignalR ein anderer
+ * Pfad als '/signalrcore' (den das WebSocket nutzt) und antwortet mit
+ * HTTP 404 'No Connection with that ID' – Befund vom Geraet, 29.11.2026.
+ */
+const HUB_RUECKFALL = '/signalrcore';
 const USER_AGENT = 'BestHTTP';
 const ORIGIN = 'https://livetiming.formula1.com';
 /** Sticky-Cookies des AWS Load Balancers – ohne sie: HTTP 404 beim Upgrade. */
@@ -853,7 +860,7 @@ export class LiveTimingClient {
     return this.messages > 0 || !!this.pitwallSnapshot || !!this.serverSnapshot;
   }
 
-  private async negotiate(): Promise<{ token: string; cookie: string; hubUrl: string }> {
+  private async negotiate(): Promise<{ token: string; cookie: string; hubUrl: string; connectionId: string }> {
     // Pro Versuch abwechselnd mit und ohne Cookie-Jar, damit die Diagnose
     // vom Geraet zeigt, welcher Weg das Sticky-Cookie wirklich mitnimmt.
     this.credsVersuch = !this.credsVersuch;
@@ -923,7 +930,7 @@ export class LiveTimingClient {
         .join(',')}] felder=${Object.keys(data || {}).join(',')}`,
       true,
     );
-    return { token, cookie, hubUrl };
+    return { token, cookie, hubUrl, connectionId: String(data?.connectionId ?? '') };
   }
 
   /** Beendet eine laufende Polling-Schleife, falls vorhanden. */
@@ -1019,14 +1026,26 @@ export class LiveTimingClient {
     const koerper: string[] = [];
     // Referenzprinzip: F1 lehnt einen Teil frischer Tokens mit 404 ab ->
     // JEDE Variante bekommt ihr EIGENES negotiate (frisches Token + Cookie).
-    for (const hubVorlage of [null, '/signalrcore/?hub=Streaming', '/signalrcore/']) {
+    for (const variante of [
+      // Befund Update 16 am Geraet (29.11.2026): negotiate liefert KEIN url-Feld
+      // (hub=leer), dafuer connectionId UND connectionToken. Die alte Vorlage
+      // '/signalrcore/' MIT Schraegstrich war die einzige, die probiert wurde -
+      // SignalR behandelt das als anderen Pfad als '/signalrcore', den das
+      // WebSocket nutzt. Antwort darauf: HTTP 404 'No Connection with that ID'.
+      { pfad: HUB_RUECKFALL, quelle: 'token' },
+      { pfad: HUB_RUECKFALL, quelle: 'id' },
+      { pfad: '/signalrcore/?hub=Streaming', quelle: 'token' },
+      { pfad: '/signalrcore/', quelle: 'token' },
+    ]) {
       let token = '';
       try {
         const neg = await this.negotiate();
-        token = neg.token;
+        token = variante.quelle === 'id' ? neg.connectionId || neg.token : neg.token;
         cookie = neg.cookie;
         const hubRaw = String(neg.hubUrl ?? '');
-        const hub = hubVorlage ?? (hubRaw.startsWith('/') ? hubRaw : `/signalrcore/${hubRaw}`);
+        // Vorrang fuer das url-Feld aus negotiate; liefert der Hub keins
+        // (Befund Update 16: hub=leer), gilt der Rueckfallpfad der Variante.
+        const hub = variante.pfad === HUB_RUECKFALL && hubRaw.startsWith('/') ? hubRaw : variante.pfad;
         var candBase = `${ORIGIN}${hub}${sep(hub)}`;
       } catch (e: any) {
         koerper.push(`negotiate: ${String(e?.message ?? e).slice(0, 60)}`);
@@ -1047,7 +1066,7 @@ export class LiveTimingClient {
       // Befund vom Gerät (29.11.2026, Update 12): ohne diesen POST kam
       //   HTTP 404 „No Connection with that ID"  und
       //   „Polling: kein Handshake in der ersten Antwort" (73 Pakete).
-      this.diag(`poll-post: cookie=${cookie ? 'ja' : 'NEIN'} hub=${hubVorlage ?? 'negotiate'} url=${cand.slice(8, 60)}`, true);
+      this.diag(`poll-post: pfad=${variante.pfad} quelle=${variante.quelle} cookie=${cookie ? 'ja' : 'NEIN'} tok=${token.length}`, true);
       let hand: any;
       try {
         hand = await req(
@@ -1078,7 +1097,7 @@ export class LiveTimingClient {
         koerper.push(`handshake HTTP ${hand.status}`);
         continue;
       }
-      this.diag(`poll-start: cookie=${cookie ? 'ja' : 'NEIN'} hub=${hubVorlage ?? 'negotiate'} url=${cand.slice(8, 64)}`, true);
+      this.diag(`poll-start: pfad=${variante.pfad} quelle=${variante.quelle} url=${cand.slice(8, 60)}`, true);
       const res = await req(cand, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
       letzterStatus = res.status;
       if (res.status === 404 && typeof res.text === 'function') {
