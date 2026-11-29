@@ -37,6 +37,22 @@ const WS_URL_VARIANTS = ['?id=', '?hub=Streaming&id='] as const;
  */
 const HUB_RUECKFALL = '/signalrcore';
 /**
+ * Kopfzeilen-Stufen fuer den WebSocket-Upgrade, der Reihe nach probiert.
+ * Befund Update 21 am Geraet: MIT allen drei Kopfzeilen brach der Upgrade
+ * in unter einer Sekunde ab (ws-ko: type=error), OHNE den dritten Parameter
+ * kam gar kein Fehler – die Verbindung hing bis zum Waechter. Viermal in
+ * Folge dasselbe Bild. iOS verwaltet 'Origin' und 'Cookie' selbst und
+ * ueberschreibt 'User-Agent'; ein manuell gesetzter Wert kann den Upgrade
+ * damit ungueltig machen. Welche Stufe traegt, entscheidet das Geraet.
+ */
+const WS_KOPF_STUFEN = [
+  { name: 'keine', felder: [] as string[] },
+  { name: 'cookie', felder: ['Cookie'] },
+  { name: 'agent', felder: ['User-Agent'] },
+  { name: 'origin', felder: ['Origin'] },
+  { name: 'alle', felder: ['User-Agent', 'Origin', 'Cookie'] },
+] as const;
+/**
  * Hoechstzahl erfolgloser Polling-Runden, bevor dieser Weg nicht mehr
  * angerufen wird. Der Referenz-Klient auf dem PC bekommt seine Daten
  * ausschliesslich per WebSocket; am Geraet antwortete Polling in 129
@@ -459,7 +475,12 @@ export const SLOW_RETRY_MS = 15_000;
  * auf: keine weiteren Versuche, keine Daten, keine Meldung – genau das
  * „ich warte und es kommt nichts" auf dem iPhone.
  */
-export const WS_CONNECT_TIMEOUT_MS = 15_000;
+export /**
+ * Zeitgrenze fuer einen einzelnen Upgrade. Von 15 s auf 10 s gesenkt, weil
+ * fuenf Kopfzeilen-Stufen der Reihe nach probiert werden – haengende Stufen
+ * duerfen die Runde nicht eine Viertelminute kosten.
+ */
+const WS_CONNECT_TIMEOUT_MS = 10_000;
 
 /** Wartezeit zwischen zwei Verbindungsversuchen (attempt zählt ab 1). */
 export function retryDelayMs(attempt: number): number {
@@ -1290,11 +1311,21 @@ export class LiveTimingClient {
     return new Promise<boolean>((resolve, reject) => {
       let settled = false;
       let handshakeDone = false;
+      // Welche Kopfzeilen-Stufe läuft – der Wächter braucht sie, weil ein
+      // hängender Upgrade sonst nur „Zeitüberschreitung" ohne Zusammenhang
+      // meldete und man nicht wusste, welche Stufe hängt.
+      let kopfStufe = '?';
 
       // Wächter: beendet einen Versuch, der weder öffnet noch fehlschlägt.
       const guard = setTimeout(() => {
         if (settled) return;
         settled = true;
+        this.diag(
+          `ws-waechter: kopf=${kopfStufe} variante=${suffix || 'nackt'} – weder offen noch Fehler nach ${Math.round(
+            this.wsConnectTimeoutMs / 1000,
+          )} s`,
+          true,
+        );
         try {
           this.ws?.close();
         } catch {
@@ -1371,26 +1402,33 @@ export class LiveTimingClient {
             protocols?: string | string[] | null,
             options?: { headers?: Record<string, string> },
           ) => WebSocket;
-          // A/B (Kern 18): jeder zweite Versuch OHNE den Header-Parameter.
-          // iOS ueberschreibt 'User-Agent' und verwaltet 'Cookie' selbst – wenn
-          // der Upgrade mit gesetzten Headern scheitert, ohne sie aber traegt,
-          // zeigt das die Diagnose am Geraet statt einer Vermutung.
-          const mitHeadern = this.wsHeaderVersuch % 2 === 0;
+          // Kopfzeilen-STUFENWEISE: keine, nur Cookie, nur User-Agent, nur
+          // Origin, alle drei. Befund Update 21: mit allen drei brach der
+          // Upgrade sofort ab, ohne sie hing er – welche Stufe trägt, ist offen
+          // und wird hier am Gerät entschieden, nicht am Schreibtisch.
+          const stufe = WS_KOPF_STUFEN[this.wsHeaderVersuch % WS_KOPF_STUFEN.length];
           this.wsHeaderVersuch += 1;
-          const ws = mitHeadern
-            ? new NativeWebSocket(url, undefined, {
-                headers: {
-                  'User-Agent': USER_AGENT,
-                  Origin: ORIGIN,
-                  ...(cookie ? { Cookie: cookie } : {}),
-                },
-              })
-            : new NativeWebSocket(url);
+          kopfStufe = stufe.name;
+          const verfuegbar: Record<string, string> = {
+            'User-Agent': USER_AGENT,
+            Origin: ORIGIN,
+            ...(cookie ? { Cookie: cookie } : {}),
+          };
+          const kopf: Record<string, string> = {};
+          for (const feld of stufe.felder) {
+            if (verfuegbar[feld]) kopf[feld] = verfuegbar[feld];
+          }
+          const ws =
+            Object.keys(kopf).length > 0
+              ? new NativeWebSocket(url, undefined, { headers: kopf })
+              : new NativeWebSocket(url);
           this.ws = ws;
           this.diag(
-            `ws-auf: hdr=${mitHeadern ? 'ja' : 'nein'} variante=${variante || 'nackt'} tok=${
-              token.length
-            } acc=${this.accessToken.length} cookie=${cookie ? 1 : 0} url=${url.slice(0, 90)}`,
+            `ws-auf: kopf=${stufe.name}(${Object.keys(kopf).length}) variante=${
+              variante || 'nackt'
+            } tok=${token.length} acc=${this.accessToken.length} cookie=${
+              cookie ? 1 : 0
+            } url=${url.slice(0, 80)}`,
             true,
           );
 
@@ -1455,9 +1493,9 @@ export class LiveTimingClient {
               }
             }
             this.diag(
-              `ws-ko: variante=${variante || 'nackt'} hdr=${
-                this.wsHeaderVersuch % 2 === 0 ? 'nein' : 'ja'
-              } streak=${this.wsFailStreak + 1} ${teile.join(' ') || 'ereignis-leer'}`,
+              `ws-ko: kopf=${kopfStufe} variante=${variante || 'nackt'} streak=${
+                this.wsFailStreak + 1
+              } ${teile.join(' ') || 'ereignis-leer'}`,
               true,
             );
             settle(() => {
@@ -1474,7 +1512,9 @@ export class LiveTimingClient {
             if (this.pingTimer) clearInterval(this.pingTimer);
             if (!settled) {
               this.diag(
-                `ws-zu: variante=${variante || ``} code=${code ?? `?`} ${reason.slice(0, 40)}`,
+                `ws-zu: kopf=${kopfStufe} variante=${variante || 'nackt'} code=${
+                  code ?? '?'
+                } ${reason.slice(0, 40)}`,
                 true,
               );
               settle(() => {
