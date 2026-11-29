@@ -184,10 +184,20 @@ export function LiveScreen({ state }: { state: AppState }) {
     return () => clearInterval(t);
   }, []);
 
-  /* Flaggen-Ton genau beim Wechsel in eine Warnphase */
+  /* Flaggen-Ton bei JEDEM Wechsel des Streckenzustands – auch bei Grün. */
   useEffect(() => {
-    const cls = pitwallEngine.consumeFlagSound();
-    if (cls && state.settings.flagSounds) void playFlagSound(cls);
+    // Die Schlange ganz leeren: Es können mehrere Wechsel in einem Datenpaket
+    // stecken. Gespielt wird der LETZTE, denn überlappende Signale würden
+    // einander abbrechen und der letzte Stand ist der gültige.
+    const anstehend: string[] = [];
+    let cls = pitwallEngine.consumeFlagSound();
+    while (cls) {
+      anstehend.push(cls);
+      cls = pitwallEngine.consumeFlagSound();
+    }
+    if (anstehend.length > 0 && state.settings.flagSounds) {
+      void playFlagSound(anstehend[anstehend.length - 1]);
+    }
   }, [tick, pw, state.settings.flagSounds]);
 
   /* Zeitplan + WM-Stand (autark, mit Gerätespeicher-Cache) */

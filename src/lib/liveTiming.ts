@@ -22,8 +22,13 @@ import { inflate, inflateRaw } from 'pako';
 
 const NEGOTIATE_URL = 'https://livetiming.formula1.com/signalrcore/negotiate?negotiateVersion=1';
 const WS_URL = 'wss://livetiming.formula1.com/signalrcore';
-/** Seit 2026 verlangt der Hub hub=Streaming, sonst antwortet der Upgrade mit 404. */
-const WS_URL_VARIANTS = ['?hub=Streaming&id=', '?id='] as const;
+/**
+ * Reihenfolge WIE IM REFERENZ-KLIENTEN (f1-reminder/app/livetiming.py), der
+ * nachweislich Daten bekommt: zuerst '?id=', dann '?hub=Streaming&id='.
+ * Am Geraet scheiterte '?hub=Streaming&id=' sofort (ws-ko: type=error), waehrend
+ * '?id=' nicht sofort abgewiesen wurde – Befund 29.11.2026, Update 18.
+ */
+const WS_URL_VARIANTS = ['?id=', '?hub=Streaming&id='] as const;
 /**
  * Rueckfallpfad fuer das Polling, wenn negotiate kein `url`-Feld liefert.
  * OHNE Schraegstrich am Ende: '/signalrcore/' ist fuer SignalR ein anderer

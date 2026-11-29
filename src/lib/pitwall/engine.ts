@@ -194,14 +194,26 @@ function inflateJson(raw: any): any {
 
 /* ---------------- deutsche Beschriftungen (wie Web) ---------------- */
 
+/**
+ * Codes des Streckenzustands, wie F1 sie im Thema TrackStatus sendet.
+ *
+ * Belegt durch drei voneinander unabhängige Quellen (Sportradar F1 Event
+ * Reference: 5 = RED_FLAG, 6 = VIRTUAL_SAFETY_CAR, 7 = VIRTUAL_SAFETY_CAR_END;
+ * Fast-F1-Doku; matteocelani/f1-telemetry).
+ *
+ * BIS 29.11.2026 FALSCH zugeordnet waren 5 und 7: Die App las Code 5 als
+ * „virtuelles Safety Car" und Code 7 als „Rot". Damit kam bei einem echten VSC
+ * der Safety-Car-Ton samt Anzeige „SAFETY CAR RÜCKT IN DIE BOX", bei echtem Rot
+ * der VSC-Ton – der Einspruch aus dem Katar-Rennen.
+ */
 const TRACK_STATUS_DE: Record<string, { label: string; cls: string }> = {
   '1': { label: 'GRÜN — STRECKE FREI', cls: 'green' },
   '2': { label: 'GELB — GEFAHR NEBEN DER STRECKE', cls: 'yellow' },
   '3': { label: 'GELB — GEFAHR AUF DER STRECKE', cls: 'yellow' },
   '4': { label: 'SAFETY CAR AUF DER STRECKE', cls: 'sc' },
-  '5': { label: 'VIRTUELLES SAFETY CAR', cls: 'vsc' },
-  '6': { label: 'SAFETY CAR RÜCKT IN DIE BOX', cls: 'sc' },
-  '7': { label: 'ROT — SESSION UNTERBROCHEN', cls: 'red' },
+  '5': { label: 'ROT — SESSION UNTERBROCHEN', cls: 'red' },
+  '6': { label: 'VIRTUELLES SAFETY CAR', cls: 'vsc' },
+  '7': { label: 'VIRTUELLES SAFETY CAR — WIRD AUFGEHOBEN', cls: 'ending' },
 };
 
 const STATUS_DE: Record<string, string> = {
@@ -263,7 +275,12 @@ export class PitwallEngine {
   private lastTrailPoint: [number, number] | null = null;
   private lastZRaw: Record<string, string> = {};
   private telemetry: Record<string, PTelemetry> = {};
-  private pendingFlagSound: string | null = null;
+  /**
+   * Warteschlange der anstehenden Flaggen-Töne. Eine Schlange statt eines
+   * einzelnen Werts, weil zwei Wechsel im selben Datenpaket sonst einen Ton
+   * kosten würden – z. B. „VSC → VSC wird aufgehoben → grün".
+   */
+  private pendingFlagSounds: string[] = [];
   private backupState: PitwallState | null = null;
 
   subscribe(fn: (s: PitwallState) => void): () => void {
@@ -276,11 +293,13 @@ export class PitwallEngine {
     return this.current;
   }
 
-  /** Flaggen-Ton-Anfrage: liefert genau einmal pro Flaggen-WECHSEL die Klasse. */
+  /**
+   * Flaggen-Ton-Anfrage: liefert je Aufruf GENAU EINEN anstehenden Ton und
+   * nimmt ihn aus der Schlange. Leer ergibt null.
+   */
   consumeFlagSound(): string | null {
-    const s = this.pendingFlagSound;
-    this.pendingFlagSound = null;
-    return s;
+    const s = this.pendingFlagSounds.shift();
+    return s === undefined ? null : s;
   }
 
   private emit(): void {
@@ -391,10 +410,16 @@ export class PitwallEngine {
         const last = phases.find((p) => p.cls === this.flagCls && p.to === 0);
         if (last) last.to = Math.floor(now / 1000);
       }
+      // Nur Warnphasen kommen in die Zeitlinie – Grün wäre Rauschen.
       if (['yellow', 'sc', 'vsc', 'red'].includes(flag.cls)) {
         phases.push({ cls: flag.cls, from: Math.floor(now / 1000), to: 0 });
-        this.pendingFlagSound = flag.cls;
       }
+      // TON BEI JEDER ÄNDERUNG (Anwenderwunsch 29.11.2026: „Ich will Warnton
+      // bei jeder Änderung"). Vorher gab es ausschließlich für die vier
+      // Warnklassen ein Signal, also weder bei der Rückkehr auf Grün noch beim
+      // Aufheben eines VSC. 'idle' bedeutet „kein Zustand gemeldet" und bleibt
+      // stumm, sonst tönt es beim ersten Datenpaket ohne TrackStatus.
+      if (flag.cls !== 'idle') this.pendingFlagSounds.push(flag.cls);
       this.flagCls = flag.cls;
       this.flagFrom = Math.floor(now / 1000);
     }

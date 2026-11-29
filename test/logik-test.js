@@ -2099,3 +2099,107 @@ asyncTest('Dauerbetrieb: wach halten, freigeben, fehlendes Bauteil, Fehler, Audi
   dauer.dauerbetriebTest.audio = null;
   dauer.dauerbetriebTest.protokoll.length = 0;
 });
+
+
+/* ---------------- 24. Streckenzustand: richtige Codes, Ton bei jeder Änderung ---------------- */
+// Anwendereinspruch 29.11.2026 (Katar-Rennen): „Keine meldung bei
+// flaggenänderung auf virtual safteycar! Ich will warnton bei jeder änderung."
+// Die Tabelle hatte 5 und 7 vertauscht: Bei echtem VSC (Code 6) kam der
+// Safety-Car-Ton, bei echtem Rot (Code 5) der VSC-Ton. Belegt gegen drei
+// unabhängige Quellen (Sportradar, Fast-F1, f1-telemetry).
+const engFlag = require('/tmp/tsout/pitwall/engine.js');
+
+function engineMitCode(code) {
+  const e = new engFlag.PitwallEngine();
+  e.sync(
+    {
+      SessionInfo: { Meeting: { Name: 'Qatar' }, SessionName: 'RACE', StartDate: '2026-11-29T16:00:00Z' },
+      SessionData: { Status: { Status: 'Started' } },
+      TrackStatus: { Status: code, Message: '' },
+      LapCount: { CurrentLap: 10, TotalLaps: 57 },
+    },
+    { connected: true, status: 'live', mode: 'direct', lastMessageAt: Date.now(), detail: '', error: '' },
+  );
+  return e;
+}
+
+test('Streckenzustand: Code 6 = VIRTUELLES SAFETY CAR und VSC-Ton', () => {
+  const e = engineMitCode('6');
+  const st = e.state();
+  assert.strictEqual(st.session.trackStatus.cls, 'vsc', 'Code 6 muss die VSC-Klasse haben');
+  assert.ok(/VIRTUELLES SAFETY CAR/.test(st.session.trackStatus.label), 'Anzeige: ' + st.session.trackStatus.label);
+  assert.strictEqual(e.consumeFlagSound(), 'vsc', 'der VSC-Ton muss anstehen');
+});
+
+test('Streckenzustand: Code 5 = ROT und Alarmton', () => {
+  const e = engineMitCode('5');
+  const st = e.state();
+  assert.strictEqual(st.session.trackStatus.cls, 'red', 'Code 5 ist Rot – nicht VSC');
+  assert.ok(/ROT/.test(st.session.trackStatus.label), 'Anzeige: ' + st.session.trackStatus.label);
+  assert.strictEqual(e.consumeFlagSound(), 'red');
+});
+
+test('Streckenzustand: Code 7 = VSC wird aufgehoben', () => {
+  const e = engineMitCode('7');
+  const st = e.state();
+  assert.strictEqual(st.session.trackStatus.cls, 'ending');
+  assert.ok(/WIRD AUFGEHOBEN/.test(st.session.trackStatus.label), 'Anzeige: ' + st.session.trackStatus.label);
+  assert.strictEqual(e.consumeFlagSound(), 'ending');
+});
+
+test('Streckenzustand: Code 4 = Safety Car, Code 1 = grün', () => {
+  assert.strictEqual(engineMitCode('4').state().session.trackStatus.cls, 'sc');
+  const gruen = engineMitCode('1');
+  assert.strictEqual(gruen.state().session.trackStatus.cls, 'green');
+  assert.ok(/GRÜN/.test(gruen.state().session.trackStatus.label));
+});
+
+test('Warnton bei JEDER Änderung – auch bei der Rückkehr auf grün', () => {
+  // Anwenderwunsch: nicht nur in Warnphasen, sondern bei jedem Wechsel.
+  const e = engineMitCode('6');
+  assert.strictEqual(e.consumeFlagSound(), 'vsc');
+  const verbindung = { connected: true, status: 'live', mode: 'direct', lastMessageAt: Date.now(), detail: '', error: '' };
+  const topic = (code) => ({
+    SessionInfo: { Meeting: { Name: 'Qatar' }, SessionName: 'RACE', StartDate: '2026-11-29T16:00:00Z' },
+    SessionData: { Status: { Status: 'Started' } },
+    TrackStatus: { Status: code, Message: '' },
+    LapCount: { CurrentLap: 10, TotalLaps: 57 },
+  });
+  e.sync(topic('7'), verbindung);
+  assert.strictEqual(e.consumeFlagSound(), 'ending', 'Aufheben muss tönen');
+  e.sync(topic('1'), verbindung);
+  assert.strictEqual(e.consumeFlagSound(), 'green', 'Rückkehr auf grün muss tönen');
+  e.sync(topic('1'), verbindung);
+  assert.strictEqual(e.consumeFlagSound(), null, 'ohne Wechsel kein Ton');
+});
+
+test('Zwei Wechsel in einem Paket: die Schlange hält beide', () => {
+  const e = engineMitCode('2');                 // gelb
+  assert.strictEqual(e.consumeFlagSound(), 'yellow');
+  // Ein Datenpaket, das erst VSC und gleich darauf das Aufheben bringt
+  const verbindung = { connected: true, status: 'live', mode: 'direct', lastMessageAt: Date.now(), detail: '', error: '' };
+  const topic = (code) => ({
+    SessionInfo: { Meeting: { Name: 'Qatar' }, SessionName: 'RACE', StartDate: '2026-11-29T16:00:00Z' },
+    SessionData: { Status: { Status: 'Started' } },
+    TrackStatus: { Status: code, Message: '' },
+  });
+  e.sync(topic('6'), verbindung);
+  e.sync(topic('7'), verbindung);
+  assert.strictEqual(e.consumeFlagSound(), 'vsc', 'erster Wechsel');
+  assert.strictEqual(e.consumeFlagSound(), 'ending', 'zweiter Wechsel darf nicht verloren gehen');
+  assert.strictEqual(e.consumeFlagSound(), null);
+});
+
+test('Alle sieben Töne sind im App-Paket hinterlegt', () => {
+  const fsx = require('fs');
+  for (const datei of ['flag-yellow.wav', 'flag-sc.wav', 'flag-vsc.wav', 'flag-red.wav',
+                       'flag-green.wav', 'flag-ending.wav', 'flag-chequered.wav']) {
+    const pfad = '/home/user/f1-radar-app/assets/sounds/' + datei;
+    assert.ok(fsx.existsSync(pfad), 'fehlt: ' + datei);
+    assert.ok(fsx.statSync(pfad).size > 4000, 'verdächtig klein: ' + datei);
+  }
+  const quell = fsx.readFileSync('/home/user/f1-radar-app/src/lib/pitwall/flagSound.ts', 'utf8');
+  for (const cls of ['green', 'ending', 'chequered']) {
+    assert.ok(new RegExp(cls + ':\\s*require').test(quell), 'Klasse ' + cls + ' nicht eingebunden');
+  }
+});

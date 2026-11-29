@@ -1,7 +1,12 @@
 /**
  * Flaggen-Töne wie in der Web-Pitwall: je Flagge ein eigenes Signalmuster
- * (Gelb 2x hoch, Safety Car 3x tief, VSC 4x Wechsel, Rot 5x Alarm). Die
- * Töne liegen als kleine WAV-Dateien im App-Paket und werden beim ersten
+ * (Gelb 2x hoch, Safety Car 3x tief, VSC 4x Wechsel, Rot 5x Alarm). Dazu seit
+ * dem 29.11.2026 drei Entwarnungs-/Wechseltöne, weil der Anwender ein Signal
+ * bei JEDER Änderung des Streckenzustands will: Grün 2x aufsteigend, „wird
+ * aufgehoben" 3x schnell aufsteigend, Zielankunft 4x aufsteigend.
+ *
+ * Die Töne liegen als kleine WAV-Dateien im App-Paket (22,05 kHz, mono,
+ * 16 Bit – gleiches Format wie die Erinnerungstöne) und werden beim ersten
  * Bedarf über expo-audio abgespielt – auch bei lautlosem Schalter.
  */
 
@@ -13,6 +18,10 @@ const SOUNDS: Record<string, any> = {
   sc: require('../../../assets/sounds/flag-sc.wav'),
   vsc: require('../../../assets/sounds/flag-vsc.wav'),
   red: require('../../../assets/sounds/flag-red.wav'),
+  // Neu (29.11.2026): Entwarnung, Aufheben eines VSC/Safety Cars, Zielankunft.
+  green: require('../../../assets/sounds/flag-green.wav'),
+  ending: require('../../../assets/sounds/flag-ending.wav'),
+  chequered: require('../../../assets/sounds/flag-chequered.wav'),
 };
 
 const localUris: Record<string, string> = {};
