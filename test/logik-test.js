@@ -1472,8 +1472,10 @@ asyncTest('WS-Quick-Tries: nach Upgrade-Fehlschlägen sofort frische Tokens, kei
     neg += 1;
     return { token: 'T' + neg, cookie: '', hubUrl: '' };
   };
+  let wsVersuche = 0;
   c.wsCtor = class {
     constructor() {
+      wsVersuche += 1;
       setTimeout(() => this.onerror?.({}), 0); // Upgrade stirbt jedes Mal
     }
     send() {}
@@ -1485,7 +1487,12 @@ asyncTest('WS-Quick-Tries: nach Upgrade-Fehlschlägen sofort frische Tokens, kei
     await sleep(700);
     assert.ok(neg >= 4, `Quick-Tries brauchen frische Tokens: negotiate=${neg}`);
     assert.ok(c.quickTries >= 3, `Schnellversuche zählen: ${c.quickTries}`);
-    assert.ok(c.wsFailStreak >= 4, `WS-Fehlschläge zählen: ${c.wsFailStreak}`);
+    // Gemessen werden die WebSocket-VERSUCHE selbst. `wsFailStreak` taugt seit
+    // Update 21 nicht mehr als Maß: Der Zähler wird bewusst auf 0 gesetzt,
+    // sobald der Polling-Ausweg greift – blieb er stehen, gab die App das
+    // WebSocket für den Rest der Laufzeit auf (Befund Update 19 am Gerät:
+    // attempts=129, streak=12, kein einziger ws-Versuch mehr im Log).
+    assert.ok(wsVersuche >= 4, `WebSocket muss mehrfach probiert werden: ${wsVersuche}`);
   } finally {
     c.stop();
   }
@@ -2202,4 +2209,68 @@ test('Alle sieben Töne sind im App-Paket hinterlegt', () => {
   for (const cls of ['green', 'ending', 'chequered']) {
     assert.ok(new RegExp(cls + ':\\s*require').test(quell), 'Klasse ' + cls + ' nicht eingebunden');
   }
+});
+
+
+/* ---------------- 25. Ausweg: das WebSocket darf nie aufgegeben werden ---------------- */
+asyncTest('Polling wirft einen Fehler: Zähler wird zurückgesetzt, WebSocket bleibt dran', async () => {
+  // Genau dieser Fall lief am Gerät in die Endlosschleife: pollTransport()
+  // wirft „Polling: HTTP 404 (alle URL-Varianten)" statt false zu liefern,
+  // dadurch wurde das Zurücksetzen des Zählers übersprungen und ab
+  // attempts≈80 lief NUR noch Polling – 129 Versuche, nie wieder WebSocket.
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.stopRequested = false;   // ein frischer Klient steht auf „gestoppt", bis start() läuft
+  c.wsConnectTimeoutMs = 400;
+  let pollAufrufe = 0;
+  let wsVersuche = 0;
+  c.pollTransport = async () => {
+    pollAufrufe += 1;
+    throw new Error('Polling: HTTP 404 (alle URL-Varianten)');
+  };
+  c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '', connectionId: 'C' });
+  c.wsCtor = class {
+    constructor() { wsVersuche += 1; setTimeout(() => this.onerror?.({}), 0); }
+    send() {}
+    close() {}
+  };
+  const gen = c.generation;
+  try {
+    // Erste Ausweg-Runde
+    c.wsFailStreak = 8;
+    await c.connectOnce('?id=', gen).then(() => {}, () => {});
+    assert.strictEqual(pollAufrufe, 1, 'der Ausweg wurde probiert');
+    assert.strictEqual(c.wsFailStreak, 0, 'der Zähler MUSS zurückgesetzt sein, auch wenn Polling wirft');
+    assert.strictEqual(c.pollFailStreak, 1, 'die erfolglose Runde wird gezählt');
+
+    // Zweite Ausweg-Runde
+    c.wsFailStreak = 8;
+    await c.connectOnce('?id=', gen).then(() => {}, () => {});
+    assert.strictEqual(pollAufrufe, 2);
+    assert.strictEqual(c.pollFailStreak, 2);
+
+    // Dritte Runde: zwei erfolglose Runden sind genug Beleg – Polling wird
+    // nicht mehr angerufen, das WebSocket kommt sofort wieder dran.
+    c.wsFailStreak = 8;
+    const wsVorher = wsVersuche;
+    await c.connectOnce('?id=', gen).then(() => {}, () => {});
+    assert.strictEqual(pollAufrufe, 2, 'nach zwei erfolglosen Runden kein Polling mehr');
+    assert.strictEqual(wsVersuche, wsVorher + 1, 'stattdessen wird das WebSocket probiert');
+    assert.strictEqual(c.wsFailStreak, 1, 'WebSocket-Fehlschlag wird wieder gezählt');
+  } finally {
+    c.stop();
+  }
+});
+
+test('Ausweichroute aus: der Modus fällt auf „direkt" zurück', async () => {
+  // Die App meldete mode=fallback, obwohl der Anwender das Backup abgeschaltet
+  // hatte – Anzeige „Backup" ohne Backup.
+  const c = new lt.LiveTimingClient();
+  c.mode = 'fallback';
+  c.fallbackUrl = null;
+  c.stopBackup();
+  assert.strictEqual(c.mode, 'direct');
+  assert.strictEqual(c.backupMode, 'aus');
+  assert.strictEqual(c.serverSnapshot, null);
+  c.stop();
 });

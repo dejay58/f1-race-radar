@@ -36,6 +36,14 @@ const WS_URL_VARIANTS = ['?id=', '?hub=Streaming&id='] as const;
  * HTTP 404 'No Connection with that ID' – Befund vom Geraet, 29.11.2026.
  */
 const HUB_RUECKFALL = '/signalrcore';
+/**
+ * Hoechstzahl erfolgloser Polling-Runden, bevor dieser Weg nicht mehr
+ * angerufen wird. Der Referenz-Klient auf dem PC bekommt seine Daten
+ * ausschliesslich per WebSocket; am Geraet antwortete Polling in 129
+ * Versuchen durchgehend mit HTTP 404 (29.11.2026). Zwei Runden mit je vier
+ * Varianten sind genug Beleg – die Zeit fliesst danach in WebSocket.
+ */
+const POLL_MAX_RUNDEN = 2;
 const USER_AGENT = 'BestHTTP';
 const ORIGIN = 'https://livetiming.formula1.com';
 /** Sticky-Cookies des AWS Load Balancers – ohne sie: HTTP 404 beim Upgrade. */
@@ -1319,20 +1327,34 @@ export class LiveTimingClient {
           // Reihe kommt. Vorher blieb der Zaehler fuer immer >= 8 und die App
           // hing bis zum Prozessende in der Polling-Schleife (attempts=68, 404).
           if (this.wsFailStreak >= WS_QUICK_TRIES) {
-            if (this.pollErlaubt()) {
-              const ok = await this.pollTransport(gen);
-              if (!ok) this.pollFailStreak += 1;
-              this.wsFailStreak = 0; // WebSocket bekommt eine neue Chance
+            // ZUERST zuruecksetzen, und zwar UNBEDINGT: pollTransport() wirft
+            // bei „alle Varianten 404" einen Fehler statt false zu liefern.
+            // Stand der Zaehler dahinter, wurde er nie erreicht und die App
+            // gab das WebSocket fuer den Rest der Laufzeit auf (Befund
+            // Update 19: attempts=129, streak=12, kein einziger ws-Versuch).
+            this.wsFailStreak = 0;
+            const pollSinnvoll = this.pollErlaubt() && this.pollFailStreak < POLL_MAX_RUNDEN;
+            if (pollSinnvoll) {
+              let ok = false;
+              try {
+                ok = await this.pollTransport(gen);
+              } catch (e: any) {
+                this.diag(`poll-ausweg-ko: ${String(e?.message ?? e).slice(0, 90)}`, true);
+              }
+              if (ok) this.pollFailStreak = 0;
+              else this.pollFailStreak += 1;
               this.diag(
-                `poll-ausweg: ok=${ok ? 1 : 0} fails=${this.pollFailStreak} – websocket wird wieder probiert`,
+                `poll-ausweg: ok=${ok ? 1 : 0} runde=${this.pollFailStreak}/${POLL_MAX_RUNDEN} – websocket kommt wieder dran`,
                 true,
               );
               return settle(() => resolve(ok));
             }
-            // Kein Polling im Angebot: Zaehler zurueck, sofort neu aushandeln.
-            this.wsFailStreak = 0;
+            // Polling entweder nicht im Angebot oder schon zweimal erfolglos:
+            // kein weiterer Aufruf, die Versuche gehoeren dem WebSocket.
             this.diag(
-              `poll-uebersprungen: transports=[${this.serverTransports.join('|')}] bietet kein Polling`,
+              `poll-uebersprungen: runden=${this.pollFailStreak} transports=[${this.serverTransports.join(
+                '|',
+              )}] – nur noch websocket`,
               true,
             );
           }
@@ -1660,6 +1682,10 @@ export class LiveTimingClient {
     if (this.fallbackTimer) clearInterval(this.fallbackTimer);
     this.fallbackTimer = null;
     this.backupMode = 'aus';
+    // Der Modus blieb auf 'fallback' stehen, obwohl der Anwender die
+    // Ausweichroute abgeschaltet hatte – die App meldete dann „Backup",
+    // ohne eines zu nutzen.
+    this.mode = 'direct';
     this.backupDetail = '';
     this.pitwallSnapshot = null;
     this.serverSnapshot = null;
