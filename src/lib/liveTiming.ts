@@ -1593,6 +1593,11 @@ export class LiveTimingClient {
     if (this.mode === 'fallback' && isPlainObject(this.serverSnapshot)) {
       return normalizeServerSnapshot(this.serverSnapshot, this.status, this.detail);
     }
+    // Pitwall-Spiegel vom eigenen Webspace: anderes Format (drivers/session/mode).
+    // Nur wenn der Direktfeed selbst nichts liefert, sonst hätte der Vorrang.
+    if (isPlainObject(this.pitwallSnapshot) && this.messages === 0) {
+      return normalizePitwallSnapshot(this.pitwallSnapshot, this.status, this.detail);
+    }
 
     const connection: LiveConnectionInfo = {
       connected: this.connected,
@@ -1720,6 +1725,167 @@ export function posKey(position: any): [number, string] {
  * Bringt die Antwort des eigenen Servers (/api/live) in dasselbe Format.
  * snake_case -> camelCase, damit die Oberfläche nur eine Variante kennt.
  */
+/** Aus Sekunden eine kurze Anzeige wie "1:23:45" oder "45s" machen. */
+function fmtRestSeconds(wert: any): string | null {
+  const sek = Number(wert);
+  if (!Number.isFinite(sek)) return null;
+  const vorzeichen = sek < 0 ? '-' : '';
+  const rest = Math.abs(Math.floor(sek));
+  const h = Math.floor(rest / 3600);
+  const m = Math.floor((rest % 3600) / 60);
+  const sec = rest % 60;
+  if (h > 0) return `${vorzeichen}${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  if (m > 0) return `${vorzeichen}${m}:${String(sec).padStart(2, '0')}`;
+  return `${vorzeichen}${sec}s`;
+}
+
+/**
+ * Übersetzt den Pitwall-Stand des eigenen Webspace-Spiegels
+ * (ki.dronepix.at/F1Pitwall/api/state) in das Tabellenformat der App.
+ *
+ * Der Spiegel liefert ein eigenes Format: `drivers` als LISTE mit Kurzfeldern
+ * (num/tla/pos/gap/last/best/sectors/speeds/tyre), dazu session, weather und
+ * raceControl. Ohne diese Übersetzung blieb die Live-Tabelle im Ausweichbetrieb
+ * leer, obwohl der Stand angenommen und als „live" angezeigt wurde.
+ */
+function normalizePitwallSnapshot(snap: any, status: LiveStatus, detail: string): LiveSnapshot {
+  const feld = (v: any): string | null => {
+    if (v === null || v === undefined) return null;
+    const t = String(v).trim();
+    // Der Spiegel nutzt den Gedankenstrich als Platzhalter für „keine Zeit"
+    return t === '' || t === '—' || t === '-' ? null : t;
+  };
+  const zahl = (v: any): number | null => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const fahrer = Array.isArray(snap?.drivers) ? snap.drivers : [];
+  const rows: LiveRow[] = fahrer.filter(isPlainObject).map((d: any) => {
+    const reifen = isPlainObject(d?.tyre) ? d.tyre : null;
+    const sektoren = Array.isArray(d?.sectors) ? d.sectors : [];
+    const tempo = isPlainObject(d?.speeds) ? d.speeds : {};
+    const zustand = String(d?.status ?? '').toUpperCase();
+    return {
+      position: d?.pos ?? null,
+      number: String(d?.num ?? ''),
+      code: String(d?.tla ?? ''),
+      name: String(d?.fullName ?? d?.name ?? d?.num ?? ''),
+      team: String(d?.team ?? ''),
+      // Der Spiegel liefert "#00d7b6", die App erwartet "00d7b6"
+      teamColour: String(d?.color ?? '').replace('#', ''),
+      country: '',
+      gapToLeader: feld(d?.gap),
+      interval: { Value: feld(d?.interval) },
+      laps: zahl(d?.laps),
+      lastLap: feld(d?.last),
+      bestLap: feld(d?.best),
+      sectors: [1, 2, 3].map((index) => {
+        const sektor = sektoren[index - 1];
+        const mini = Array.isArray(sektor?.mini) ? sektor.mini : [];
+        const segments: Record<string, any> = {};
+        mini.forEach((wert: any, stelle: number) => {
+          segments[String(stelle + 1)] = wert;
+        });
+        return {
+          index,
+          value: feld(sektor?.v),
+          previousValue: null,
+          personalBest: String(sektor?.cls ?? '') === 'purple',
+          segments,
+        };
+      }),
+      speeds: { i1: feld(tempo?.I1), i2: feld(tempo?.I2), st: feld(tempo?.ST) },
+      inPit: !!d?.inPit || zustand === 'PIT',
+      pitOut: zustand === 'PIT OUT',
+      retired: zustand === 'RETIRED' || zustand === 'OUT',
+      stopped: zustand === 'STOPPED',
+      knockedOut: zustand === 'KO',
+      bestLapValid: d?.bestCls ? String(d.bestCls) !== 'invalid' : null,
+      tyre: reifen
+        ? {
+            compound: reifen?.compound ?? null,
+            new: reifen?.new ?? null,
+            tyresAge: zahl(reifen?.age),
+            startLaps: null,
+            totalLaps: null,
+            pitOut: false,
+            lapFlags: null,
+          }
+        : null,
+    };
+  });
+  rows.sort((a, b) => (zahl(a.position) ?? 999) - (zahl(b.position) ?? 999));
+
+  const sitzung = isPlainObject(snap?.session) ? snap.session : {};
+  const wetter = isPlainObject(snap?.weather) ? snap.weather : {};
+  const meldungen = Array.isArray(snap?.raceControl) ? snap.raceControl : [];
+  const funk = Array.isArray(snap?.radio) ? snap.radio : [];
+  const uhr = isPlainObject(snap?.feed) ? snap.feed : {};
+
+  const connection: LiveConnectionInfo = {
+    connected: true,
+    connecting: false,
+    status,
+    detail,
+    blocked: false,
+    lastMessageAt: Date.parse(String(uhr?.lastData ?? '').replace(' ', 'T') + 'Z') || null,
+    messages: 0,
+    frames: 0,
+    connects: 0,
+    startedAt: null,
+    topics: [],
+    mode: 'fallback',
+    attempts: 0,
+    transport: '',
+  } as LiveConnectionInfo;
+
+  return {
+    connection,
+    session: {
+      type: String(sitzung?.type ?? ''),
+      name: String(sitzung?.name ?? ''),
+      country: String(sitzung?.meeting ?? ''),
+      circuit: String(sitzung?.circuit ?? ''),
+      status: String(sitzung?.statusDE ?? sitzung?.status ?? ''),
+      startDate: sitzung?.startDate ?? null,
+      endDate: null,
+    },
+    lap: { current: null, total: null },
+    clock: {
+      utc: null,
+      remaining: fmtRestSeconds(sitzung?.clockRemaining),
+      extrapolating: false,
+    },
+    trackStatus: isPlainObject(sitzung?.trackStatus)
+      ? String(sitzung.trackStatus?.code ?? '')
+      : null,
+    weather: {
+      airTemp: wetter?.air ?? null,
+      trackTemp: wetter?.track ?? null,
+      humidity: wetter?.humidity ?? null,
+      pressure: wetter?.pressure ?? null,
+      windSpeed: wetter?.windSpeed ?? null,
+      windDirection: wetter?.windDir ?? null,
+      rainfall: wetter?.rainfall ?? null,
+    },
+    rows,
+    raceControl: meldungen.filter(isPlainObject).map((m: any) => ({
+      time: m?.utc ?? m?.local ?? null,
+      category: m?.cat ?? null,
+      flag: m?.flag ?? null,
+      scope: m?.sector ? `Sektor ${m.sector}` : null,
+      message: m?.msg ?? null,
+      driverNumber: m?.num ? String(m.num) : '',
+      status: m?.cls ?? null,
+    })),
+    teamRadio: funk.filter(isPlainObject).map((r: any) => ({
+      time: r?.utc ?? r?.time ?? null,
+      driverNumber: r?.num != null ? String(r.num) : null,
+      recordingUrl: r?.url ?? null,
+    })),
+  };
+}
+
 function normalizeServerSnapshot(snap: any, status: LiveStatus, detail: string): LiveSnapshot {
   const conn = snap?.connection ?? {};
   const rows: LiveRow[] = Array.isArray(snap?.rows)

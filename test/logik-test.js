@@ -338,7 +338,7 @@ await asyncTest('Rollen: Live / Vorbericht / Analyse / Wiederholung werden unter
   console.log(`      (live: ${roles.filter((r) => r === 'live').length}, Vorbericht: ${roles.filter((r) => r === 'preshow').length}, Analyse: ${roles.filter((r) => r === 'analyse').length}, Wiederholung: ${roles.filter((r) => r === 'replay').length})`);
 });
 
-await asyncTest('Katar: Qualifying und Rennen werden ServusTV zugeordnet – nicht der ORF-Wiederholung', async () => {
+await asyncTest('Katar: Das Rennen wird ServusTV zugeordnet – nicht der ORF-Wiederholung', async () => {
   const payload = await cal.loadCalendar();
   const feed = global.__feed;
   assert.ok(feed && Array.isArray(feed.listings), 'Vorbedingung: EPG-Feed fehlt (Netzwerktest davor)');
@@ -351,8 +351,15 @@ await asyncTest('Katar: Qualifying und Rennen werden ServusTV zugeordnet – nic
   assert.ok(matches[race.uid], 'Rennen hat einen TV-Treffer');
   assert.strictEqual(matches[race.uid].broadcaster, 'ServusTV', `Live-Sender Rennen: ${matches[race.uid].broadcaster}`);
   assert.strictEqual(matches[race.uid].liveStartUtc, race.startUtc, 'Sendezeit = Rennstart');
-  assert.ok(matches[quali.uid], 'Qualifying hat einen TV-Treffer');
-  assert.strictEqual(matches[quali.uid].broadcaster, 'ServusTV', 'Live-Sender Qualifying');
+  // Das Qualifying liegt am Renntag bereits in der Vergangenheit – der EPG-Feed
+  // führt nur kommende Sendungen, dann darf der Treffer fehlen, ohne dass der
+  // Test rot wird. Geprüft wird er, solange die Session noch vor uns liegt.
+  if (Date.now() < Number(quali.startUtc)) {
+    assert.ok(matches[quali.uid], 'Qualifying hat einen TV-Treffer');
+    assert.strictEqual(matches[quali.uid].broadcaster, 'ServusTV', 'Live-Sender Qualifying');
+  } else {
+    console.log('      (Qualifying bereits gelaufen – nur das Rennen wird geprüft)');
+  }
 
   const confirmed = tv.applyTvToCalendar(payload, feed);
   assert.ok(confirmed >= 2, `bestätigte Sessions: ${confirmed}`);
@@ -1776,4 +1783,77 @@ test('Ohne _deleted wird ganz normal zusammengeführt', () => {
   const eins = c.topics.TimingData.Lines['1'];
   assert.strictEqual(eins.Position, '2');
   assert.ok(Array.isArray(eins.Sectors), 'Bestand bleibt erhalten');
+});
+
+test('Pitwall-Spiegel füllt die Live-Tabelle (22 Fahrer, Wetter, Rennleitung)', () => {
+  const c = new lt.LiveTimingClient();
+  c.applyServerSnapshot(
+    {
+      mode: 'live',
+      drivers: [
+        {
+          num: 63, tla: 'RUS', fullName: 'George RUSSELL', team: 'Mercedes', color: '#00d7b6',
+          pos: 1, gap: '—', interval: '—', last: '2:01.789', best: '1:21.695', bestCls: 'purple',
+          sectors: [{ v: '42.382', mini: [3, 3] }, { v: '38.316', mini: [3] }, { v: '41.091', mini: [4] }],
+          speeds: { I1: '185', I2: '199', ST: '168' },
+          tyre: { compound: 'SOFT', age: 3, new: true },
+          status: 'PIT', inPit: true,
+        },
+        {
+          num: 12, tla: 'ANT', fullName: 'Kimi ANTONELLI', team: 'Mercedes', color: '#00d7b6',
+          pos: 2, gap: '+0.128', interval: '+0.128', last: '1:48.580', best: '1:21.823',
+          sectors: [], speeds: {}, status: 'RUNNING',
+        },
+      ],
+      session: {
+        meeting: 'Qatar Grand Prix', circuit: 'Lusail', type: 'Qualifying', name: 'Qualifying',
+        statusDE: 'ENDET', trackStatus: { code: '1' }, clockRemaining: -135,
+      },
+      weather: { air: 22.1, track: 26.1, humidity: 62.6, pressure: 1017.8, rainfall: 0, windSpeed: 1.1, windDir: 328 },
+      raceControl: [{ utc: new Date().toISOString(), cat: 'Other', msg: 'NO FURTHER ACTION', num: 10, flag: '' }],
+      radio: [],
+      // bewusst "jetzt": ein alter Stand gilt zurecht als unbrauchbar und der
+      // Übersetzer käme gar nicht zum Zug
+      feed: { connected: true, lastData: new Date(Date.now() - 5000).toISOString().slice(0, 19) },
+    },
+    'primary',
+  );
+  const s = c.snapshot();
+  assert.strictEqual(s.rows.length, 2, 'beide Fahrer müssen als Zeilen erscheinen');
+  assert.strictEqual(s.rows[0].number, '63');
+  assert.strictEqual(s.rows[0].code, 'RUS');
+  assert.strictEqual(s.rows[0].teamColour, '00d7b6', 'das # muss weg');
+  assert.strictEqual(s.rows[0].gapToLeader, null, 'Gedankenstrich ist kein Abstand');
+  assert.strictEqual(s.rows[1].gapToLeader, '+0.128');
+  assert.strictEqual(s.rows[0].inPit, true);
+  assert.strictEqual(s.rows[0].sectors.length, 3, 'immer drei Sektoren');
+  assert.strictEqual(s.rows[0].sectors[0].value, '42.382');
+  assert.strictEqual(s.rows[0].speeds.i1, '185');
+  assert.strictEqual(s.rows[0].tyre.compound, 'SOFT');
+  assert.strictEqual(s.rows[0].tyre.tyresAge, 3);
+  assert.strictEqual(s.session.name, 'Qualifying');
+  assert.strictEqual(s.session.country, 'Qatar Grand Prix');
+  assert.strictEqual(s.session.status, 'ENDET');
+  assert.strictEqual(s.trackStatus, '1');
+  assert.strictEqual(s.clock.remaining, '-2:15', 'negative Restzeit lesbar');
+  assert.strictEqual(s.weather.airTemp, 22.1);
+  assert.strictEqual(s.weather.windDirection, 328);
+  assert.strictEqual(s.raceControl.length, 1);
+  assert.strictEqual(s.raceControl[0].driverNumber, '10');
+  assert.strictEqual(s.connection.mode, 'fallback');
+});
+
+test('Direkte Feed-Daten haben Vorrang vor dem Pitwall-Spiegel', () => {
+  const c = new lt.LiveTimingClient();
+  c.applyServerSnapshot(
+    { mode: 'live', drivers: [{ num: 63, tla: 'RUS', pos: 1 }], session: { name: 'Qualifying' } },
+    'warm',
+  );
+  assert.ok(c.pitwallSnapshot, 'Spiegelstand übernommen');
+  // Direktfeed liefert -> Themen gewinnen
+  c.apply('DriverList', { '44': { Tla: 'HAM', TeamName: 'Ferrari' } });
+  c.apply('TimingData', { Lines: { '44': { Position: '1', NumberOfLaps: 5 } } });
+  const s = c.snapshot();
+  assert.strictEqual(s.rows.length, 1);
+  assert.strictEqual(s.rows[0].number, '44', 'die Tabelle zeigt den Direktfeed, nicht den Spiegel');
 });
