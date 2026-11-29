@@ -47,11 +47,19 @@ const HUB_RUECKFALL = '/signalrcore';
  */
 const WS_KOPF_STUFEN = [
   { name: 'keine', felder: [] as string[] },
-  { name: 'cookie', felder: ['Cookie'] },
   { name: 'agent', felder: ['User-Agent'] },
   { name: 'origin', felder: ['Origin'] },
-  { name: 'alle', felder: ['User-Agent', 'Origin', 'Cookie'] },
+  // Referenz-Klient minus Cookie: so macht es der PC, nur ohne den Keks, den
+  // iOS selbst verwaltet und der als manueller Header den Upgrade bricht.
+  { name: 'agentorigin', felder: ['User-Agent', 'Origin'] },
 ] as const;
+/* ERGEBNIS DER MESSUNG vom 29.11.2026, 18:12–18:23 Uhr, 300 Pakete:
+     kopf=cookie -> ws-ko, sofort        kopf=alle -> ws-ko, sofort
+     kopf=keine  -> Wächter nach 10 s    kopf=agent -> Wächter
+     kopf=origin -> Wächter
+   Ein manuell gesetzter Cookie-Header lässt den Aufbau SOFORT scheitern; ohne
+   ihn antwortet der Server gar nicht. Beide Stufen mit Cookie sind deshalb aus
+   der Rotation gefallen – sie erzeugen nur Fehler und kosten Zeit.            */
 /**
  * Hoechstzahl erfolgloser Polling-Runden, bevor dieser Weg nicht mehr
  * angerufen wird. Der Referenz-Klient auf dem PC bekommt seine Daten
@@ -679,8 +687,14 @@ export class LiveTimingClient {
   /** Zusatzfelder aus negotiate: Weiterleitung und Zutrittszeichen. */
   private sslRedirect = false;
   private accessToken = '';
-  /** A/B: jeder zweite WebSocket-Versuch laeuft OHNE Header-Parameter. */
+  /** Kopfzeilen-Stufe, die der Reihe nach probiert wird. */
   private wsHeaderVersuch = 0;
+  /**
+   * Welche Generation gerade eine laufende Verbindungsschleife hat.
+   * AMOKLAUF-SCHUTZ: Ohne diese Sperre startete jeder Wächter-Timeout eine
+   * zusätzliche Schleife (126.487 Versuche in einer halben Stunde).
+   */
+  private connectLoopGen = -1;
   /** WebSocket-Fehlversuche im aktuellen Zyklus; ab 1 spricht der Klient HTTP. */
   private wsFailStreak = 0;
   /** Stoppsignal für die laufende Polling-Schleife. */
@@ -857,6 +871,17 @@ export class LiveTimingClient {
   }
 
   private async connectLoop(gen: number): Promise<void> {
+    // Genau EINE Schleife pro Generation. Der Wächter lehnt einen hängenden
+    // Upgrade ab und ruft danach ws.close() auf; das feuert onclose, dessen
+    // Zweig „Verbindung verloren" eine zweite Schleife für dieselbe Generation
+    // anstieß. Jede Runde erzeugte also eine weitere – Befund 29.11.2026:
+    // attempts=126487, messages=0, Akku warm, keine einzige brauchbare Meldung.
+    if (this.connectLoopGen === gen) {
+      this.diag(`schleife-uebersprungen: gen=${gen} laeuft bereits`, true);
+      return;
+    }
+    this.connectLoopGen = gen;
+    try {
     while (!this.stopRequested && gen === this.generation) {
       this.attempts += 1;
       const attempt = this.attempts;
@@ -906,6 +931,11 @@ export class LiveTimingClient {
       }
       if (this.stopRequested || gen !== this.generation) return;
       await this.sleepOrWake(connectDelayMs(attempt));
+    }
+    } finally {
+      // Freigeben, damit ein späterer Abbruch derselben Generation neu starten
+      // kann – die Sperre gilt nur, solange diese Schleife wirklich läuft.
+      if (this.connectLoopGen === gen) this.connectLoopGen = -1;
     }
   }
 
@@ -1507,6 +1537,11 @@ export class LiveTimingClient {
           ws.onclose = (event: any) => {
             const code = event?.code;
             const reason = String(event?.reason ?? '');
+            // MERKEN, ob die Verbindung je offen war. Der Wächter schließt einen
+            // hängenden Upgrade mit ws.close(); das feuert onclose, und ohne
+            // diese Unterscheidung galt jeder Timeout als „Verbindung verloren"
+            // und stieß eine neue Schleife an.
+            const warOffen = this.connected;
             this.connected = false;
             this.connecting = false;
             if (this.pingTimer) clearInterval(this.pingTimer);
@@ -1521,7 +1556,7 @@ export class LiveTimingClient {
                 this.wsFailStreak += 1;
                 reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120)));
               });
-            } else if (!this.stopRequested) {
+            } else if (!this.stopRequested && warOffen) {
               this.setPartial({ status: 'verbinde', connecting: true, detail: 'Verbindung verloren' });
               // Datenfluss halten, während neu verbunden wird
               this.startBackup('warm');
