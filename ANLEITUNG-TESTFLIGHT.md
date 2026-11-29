@@ -42,6 +42,8 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Update 12 | 28.11.2026 · `01a223b3` · `b9b1fa4` · **`_deleted`-Marke wird ausgewertet** – aufgegebene Autos verschwinden aus der Live-Tabelle, statt stehen zu bleiben |
 | Update 13 | 29.11.2026 · `01a22766` · `e2b68d2` · **Ausweichroute nutzbar**: der Pitwall-Spiegel wird in die Live-Tabelle übersetzt (22 Fahrer, Rennleitung, Wetter) |
 | Update 14 | 29.11.2026 · `01a2276b` · `a543480` · **Polling-Handshake per POST** – behebt HTTP 404 mit der Meldung, dass SignalR die Verbindungs-ID nicht kennt |
+| Update 15 | 29.11.2026 · `01a227e3` · `36636ae` · Zweite Ausweichadresse: das PC-Relay `/api/live` springt ein, wenn der Pitwall-Tunnel steht |
+| Update 16 | 29.11.2026 · `01a227ee` · `6736976` · **GPS/Telemetrie**: `.z` wird entpackt (base64 + raw deflate) und unter `PositionZ`/`CarDataZ` geführt · Cookie-Jar-Wechsel (`credentials`) gegen „No Connection with that ID" · WS-Diagnose je Variante |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -354,7 +356,7 @@ beiden Wegen.
 - **Funk-Updates (OTA, ab Build 14):** beim Start fragt die App **im Hintergrund** bei `u.expo.dev` nach, ob auf dem Kanal `preview` eine neuere Ausgabe für die Laufzeit-Version `1.0.0` liegt. `EXUpdatesLaunchWaitMs = 0` ⇒ der Start wird dafür **nie** angehalten; eine gefundene Ausgabe wird beim nächsten Start geladen. Übertragen werden nur JS-Code und Assets, kein nativer Code. Ohne Netz passiert schlicht nichts – die eingebettete Fassung läuft.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**166 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**173 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
 
 ### Offline bewiesen: der SignalR-Ablauf stimmt (28.11.2026)
 
@@ -454,3 +456,46 @@ dieselben Themen wie das WebSocket.
 Damit ist die Abo-Gate-Theorie aus Update 9 endgültig widerlegt: Der Feed ist anonym erreichbar –
 beweisen lässt sich das am eigenen Webspace-Spiegel (`feed.connected: true`, `topicCount: 17`,
 `authenticated: false`). Nur unser Polling-Pfad war falsch.
+
+### Update 16: GPS-Positionen aus eigener Kraft
+
+Der Anwender hat am 29.11.2026 entschieden: **kein Backup**, die App muss den Feed selbst
+holen – **inklusive der GPS-Positionen**. Drei Baustellen, alle als Funk-Update gelöst:
+
+**1. `.z` wurde nie entpackt.** F1 liefert `Position.z` / `CarData.z` als JSON-Text, dessen Feld
+`Payload` **base64 über raw deflate** ist – ohne gzip- und ohne zlib-Header. Die Pitwall-Engine
+erwartete außerdem den Schlüssel `PositionZ` und einen base64-**Text**, bekam aber beides nie:
+Das Thema kam unter anderem Namen und in anderem Format an. Neu: `entpackeZ()` versucht
+`inflateRaw` **und** `inflate`, legt das Ergebnis unter `PositionZ`/`CarDataZ` ab und führt zwei
+Deltas zusammen statt sie zu ersetzen. Beweis offline (Mock sendet echtes F1-Format):
+
+```
+Position.z -> PositionZ: entpackt, 22 Autos
+  erstes Auto: {"RacingNumber":1,"X":1234.5,"Y":4321.25,"Status":"OnTrack","Speed":285,...}
+CarData.z  -> CarDataZ:  entpackt, 3 Einträge
+15/15 Prüfungen bestanden
+```
+
+**2. Die GPS-Themen werden jetzt selbst messend bestellt.** Ob F1 `Position.z` ohne Abo schickt,
+lässt sich nur am Gerät klären. Deshalb bestellt die App die Themen **abwechselnd** mit
+(A/B-Versuch). Kommen sie an, wird `entitled` dauerhaft gesetzt – die Karte bekommt ihre Autos.
+Antwortet der Server auf ein Abo mit einem Fehler, wird zurückgeschaltet und der nächste Versuch
+ist wieder anonym; die App fängt sich also selbst, statt den Snapshot zu verlieren.
+
+**3. Die wahrscheinliche Ursache von „No Connection with that ID".** React Native nutzt für
+`fetch` die Vorlage `same-origin` für `credentials`; der F1-Host ist für die App aber
+**cross-origin**. Damit wird das Sticky-Cookie des Load Balancers auf iOS weder gespeichert noch
+gesendet – jede Anfrage landet auf einem anderen Backend, das die Verbindungs-ID nicht kennt.
+Genau das sagt der Antworttext der 404, den Update 11 sichtbar gemacht hat. Neu: `negotiate`
+wechselt pro Versuch zwischen `include` und `same-origin` und meldet, welcher Weg welche
+Cookie-Namen sieht. Dazu meldet die Diagnose je WebSocket-Versuch **Variante, Token-Länge,
+Close-Code und Grund** – damit ist erkennbar, ob iOS Header verschluckt oder die URL-Variante
+falsch ist.
+
+**Aus und trotzdem aus:** Die Ausweichroute ist *eine* Einstellung. Ist sie abgeschaltet, bleibt
+auch die zweite Adresse aus – sie wird nicht durch die Hintertür aktiv.
+
+**Ehrliche Grenze:** Entpacken kann die App nur, was F1 sendet. Ob `Position.z` ohne Abo kommt,
+ist unbeantwortet; Ihr eigener Spiegel meldet dazu `hasPosition: false`, `authenticated: false`.
+Der A/B-Versuch in Update 16 liefert die Antwort vom Gerät, statt sie zu vermuten – Turm, Zeiten,
+Rennleitung und Wetter sind nach allen Quellenanonym frei.
