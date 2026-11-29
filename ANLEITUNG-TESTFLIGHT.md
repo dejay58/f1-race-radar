@@ -40,6 +40,7 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Update 10 | 28.11.2026 20:4x · `01a2237c` · `23464cd` · **Protokoll nach Referenz**: 8 WS-Quick-Tries mit je frischem Token, eigenes negotiate je Poll-Variante, `PositionZ`/`CarDataZ` nur mit F1-TV-Abo |
 | Update 11 | 28.11.2026 · `01a223a0` · `0fdf572` · Beacon: 404-Antworttext als eigenes Kurzpaket (wurde vorher bei 120 Zeichen abgeschnitten) |
 | Update 12 | 28.11.2026 · `01a223b3` · `b9b1fa4` · **`_deleted`-Marke wird ausgewertet** – aufgegebene Autos verschwinden aus der Live-Tabelle, statt stehen zu bleiben |
+| Update 13 | 29.11.2026 · `01a22766` · `e2b68d2` · **Ausweichroute nutzbar**: der Pitwall-Spiegel wird in die Live-Tabelle übersetzt (22 Fahrer, Rennleitung, Wetter) |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -352,7 +353,7 @@ beiden Wegen.
 - **Funk-Updates (OTA, ab Build 14):** beim Start fragt die App **im Hintergrund** bei `u.expo.dev` nach, ob auf dem Kanal `preview` eine neuere Ausgabe für die Laufzeit-Version `1.0.0` liegt. `EXUpdatesLaunchWaitMs = 0` ⇒ der Start wird dafür **nie** angehalten; eine gefundene Ausgabe wird beim nächsten Start geladen. Übertragen werden nur JS-Code und Assets, kein nativer Code. Ohne Netz passiert schlicht nichts – die eingebettete Fassung läuft.
 - **Daten:** Einstellungen und Kalender-Cache liegen nur auf dem iPhone. Kein Konto, keine Werbung, keine Weitergabe.
 
-Tests: `node test/logik-test.js` im Projektordner (**164 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
+Tests: `node test/logik-test.js` im Projektordner (**166 Prüfungen**, einige davon mit echten Netzdaten und automatischem Neuversuch). Typprüfung: `npx tsc --noEmit`.
 
 ### Offline bewiesen: der SignalR-Ablauf stimmt (28.11.2026)
 
@@ -389,3 +390,38 @@ Ergebnis **11/12 Prüfungen bestanden**:
 Was damit feststeht: **Der Ablauf im Klienten ist richtig.** Die 404er am Gerät sind kein
 Logikfehler der App – sie kommen vom Server, und Update 11 liefert erstmals dessen
 Antworttext, damit wir den Absender erkennen.
+
+### Ausweichroute über den eigenen Webspace (seit Update 13 nutzbar)
+
+Der Spiegel unter **`https://ki.dronepix.at/F1Pitwall/api/state`** liefert einen fertigen
+Pitwall-Stand als JSON: `drivers` (Liste mit 22 Fahrern), `session`, `weather`, `raceControl`,
+`radio`, `feed`, `stats`. Er hängt selbst am offiziellen F1-Feed und bestätigt damit, dass der
+Feed **ohne Abo** erreichbar ist – allerdings nur teilweise:
+
+```
+feed.connected: true   topicCount: 17   authenticated: false
+feed.hasPosition: false   feed.hasTelemetry: false
+```
+
+Turm, Zeiten, Rennleitung und Wetter kommen anonym; **Positionen und Telemetrie nicht**.
+
+Bis Update 13 wurde dieser Stand zwar angenommen und als „live" angezeigt, die **Live-Tabelle
+blieb aber leer** – `snapshot()` kannte nur das andere Backup-Format. Der neue Übersetzer
+`normalizePitwallSnapshot()` bildet das Pitwall-Format auf das Tabellenformat ab
+(`num→number`, `tla→code`, `pos→position`, `gap→gapToLeader`, `sectors[].v/mini→sectors`,
+`speeds.I1/I2/ST`, `tyre`, `color` ohne `#`, Gedankenstrich `—` wird zu „keine Zeit").
+Direkte Feed-Daten haben weiterhin Vorrang.
+
+Schnelltest am Renntag (zeigt die Tabelle, wie die App sie baut):
+
+```
+npm install
+./node_modules/.bin/tsc src/lib/*.ts src/lib/pitwall/*.ts --ignoreConfig \
+  --outDir /tmp/tsout --module commonjs --target es2019 --skipLibCheck \
+  --esModuleInterop --resolveJsonModule --ignoreDeprecations 6.0
+NODE_PATH=$PWD/node_modules node test/mock/spiegel.js
+```
+
+Letzter Stand der Prüfung: **HTTP 200 · 22 Zeilen · 17 Rennleitungs-Meldungen · Wetter · OK**.
+Die Ausweichroute ist in den Einstellungen unter „Backup über Webspace" schaltbar und
+standardmäßig **ein**.
