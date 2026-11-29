@@ -1,0 +1,13 @@
+    } else if (kind === 3) {
+      if (msg?.error) {
+        this.detail = `Server: ${String(msg.error).slice(0, 120)}`;
+        // Abo-Themen bestellt, obwohl kein Abo besteht? Dann zurueck auf
+        // anonym – der naechste Versuch bekommt wieder einen Snapshot.
+        if (this.zVersuch || this.entitled) {
+          this.entitled = false;
+          this.zVersuch = false;
+          this.diag('z-abgelehnt: ' + String(msg.error).slice(0, 60) + ' – bestelle anonym weiter', true);
+        }
+        this.emit();
+        return;
+      }

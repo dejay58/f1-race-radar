@@ -151,40 +151,38 @@ function check(bezeichnung, bedingung, zusatz) {
   check('_deleted-Marke ausgewertet (Eintrag entfernt, Marke weg)',
     lines._deleted === undefined && lines['99'] === undefined && !fahrer.includes('99'),
     '_deleted=' + JSON.stringify(lines._deleted) + ", '99'=" + JSON.stringify(lines['99']));
-  // --- Phase 2: Entitled-Zweig (.z = base64 + raw deflate) ---
-  // Im kostenlosen Betrieb abonniert die App PositionZ/CarDataZ bewusst NICHT
-  // (Referenz: ENTITLED_TOPICS nur mit F1-TV-Login). Hier wird der Zweig
-  // trotzdem durchgespielt, damit klar ist, was ein Abo bringen wuerde.
+  // --- Phase 2: GPS/Telemetrie (.z = base64 + raw deflate) ---
+  // Die App bestellt die Themen abwechselnd mit (A/B-Versuch), hier wird der
+  // Zweig erzwungen, damit die Entpackung sicher geprueft wird.
   c.entitled = true;
   await c.reconnectNow('Mock-Test entitled');
   const start2 = Date.now();
-  while (Date.now() - start2 < 6000) {
+  while (Date.now() - start2 < 8000) {
     await new Promise((r) => setTimeout(r, 200));
-    if (c.topics['Position.z'] || c.topics.PositionZ) break;
+    if (c.topics.PositionZ && c.topics.CarDataZ) break;
   }
-  console.log('\n--- Phase 2 Diagnose ---');
-  console.log('  entitled:              ' + c.entitled);
-  console.log('  Status/Transport:      ' + c.status + ' / ' + (c.transport || '(keiner)') + '   Verbindungen: ' + c.connects);
-  console.log('  Themen:                ' + Object.keys(c.topics).length + ' -> ' + Object.keys(c.topics).join(', '));
-  console.log('  Mock-Statistik:        ' + JSON.stringify(mock.statistik));
-  console.log('  Vollprotokoll (' + protokoll.length + ' Zeilen):');
-  for (const z of protokoll) console.log('    +' + String(z.t).padStart(5) + 'ms ' + z.richtung + '  ' + z.text.replace(/\u001e/g, '<RS>').slice(0, 150));
-  const zRoh = c.topics['Position.z'] || c.topics.PositionZ || null;
-  const zEntpackt = zRoh && (zRoh.Entries || (zRoh['1'] && zRoh['1'].Entries));
-  check('Entitled: PositionZ wird abonniert und geliefert', !!zRoh,
-    'Schluessel: ' + JSON.stringify(Object.keys(c.topics).filter((t) => /z$/i.test(t))));
-  // Hinweis: Dieser Punkt betrifft NUR den Abo-Zweig (F1 TV). Im kostenlosen
-  // Betrieb abonniert die App PositionZ/CarDataZ bewusst nicht. Bekannt ist:
-  // die Pitwall-Engine entpackt mit pako.inflate (zlib-Header), F1 liefert aber
-  // raw deflate – fuer den Abo-Fall waere inflateRaw noetig.
-  check('Entitled (nur mit Abo): .z wird entpackt (base64 + raw deflate)', !!zEntpackt,
-    zRoh ? 'roh vorhanden, aber unentpackt: ' + JSON.stringify(Object.keys(zRoh)).slice(0, 60) : 'kein .z angekommen');
+  const pos = c.topics.PositionZ || null;
+  const car = c.topics.CarDataZ || null;
+  const posListe = pos && Array.isArray(pos.Position) ? pos.Position : [];
+  const carListe = car && Array.isArray(car.Entries) ? car.Entries : [];
 
-  console.log('\n--- Protokoll-Mitschnitt (erste 14 Zeilen) ---');
-  for (const z of protokoll.slice(0, 14)) {
-    console.log('  +' + String(z.t).padStart(5) + 'ms ' + z.richtung + '  ' + z.text.replace(/\u001e/g, '<RS>'));
+  console.log('\n--- Phase 2: GPS/Telemetrie ---');
+  console.log('  Position.z -> PositionZ: ' + (pos ? 'entpackt, ' + posListe.length + ' Autos' : 'FEHLT'));
+  if (posListe.length) {
+    console.log('    erstes Auto: ' + JSON.stringify(posListe[0]).slice(0, 130));
   }
-  console.log('  Nachrichten gesamt: ' + protokoll.length);
+  console.log('  CarData.z  -> CarDataZ:  ' + (car ? 'entpackt, ' + carListe.length + ' Eintraege' : 'FEHLT'));
+
+  check('GPS: Position.z wird abonniert und geliefert', !!pos,
+    'Schluessel mit Z: ' + JSON.stringify(Object.keys(c.topics).filter((t) => /z$/i.test(t))));
+  check('GPS: base64 + raw deflate wird entpackt (22 Autos mit X/Y)',
+    posListe.length === 22 && typeof posListe[0].X === 'number' && typeof posListe[0].Y === 'number',
+    posListe.length + ' Autos, X=' + (posListe[0] && posListe[0].X));
+  check('GPS: Entpacktes liegt unter dem Schluessel der Pitwall-Engine (PositionZ)',
+    !!pos && !c.topics['Position.z'],
+    'Position.z roh noch vorhanden: ' + !!c.topics['Position.z']);
+  check('Telemetrie: CarData.z wird entpackt', carListe.length > 0, carListe.length + ' Eintraege');
+  check('entitled wird nach Erfolg dauerhaft gesetzt', c.entitled === true);
 
   console.log('\n--- Pruefungen ---');
   let bestanden = 0;

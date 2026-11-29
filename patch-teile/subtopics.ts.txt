@@ -1,0 +1,15 @@
+  /**
+   * Themen dieses Abonnements. Die GPS-/Telemetriethemen (`Position.z`,
+   * `CarData.z`) werden ABWECHSELND mitbestellt: So misst die Diagnose am
+   * Geraet selbst, ob F1 sie ohne Abo schickt. Kommen sie an, wird
+   * `entitled` dauerhaft gesetzt und jeder Versuch bestellt sie mit.
+   * Antwortet der Server auf ein Abo mit einem Fehler, wird `entitled`
+   * zurueckgesetzt und der naechste Versuch ist wieder anonym – die App
+   * faengt sich also selbst.
+   */
+  private subTopics(): string[] {
+    if (this.entitled) return [...TOPICS, ...ENTITLED_TOPICS];
+    this.zVersuch = !this.zVersuch;
+    return this.zVersuch ? [...TOPICS, ...ENTITLED_TOPICS] : [...TOPICS];
+  }
+

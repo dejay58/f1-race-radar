@@ -1,0 +1,42 @@
+  private apply(topic: string, payload: any): void {
+    const name = String(topic);
+    // GPS-/Telemetriethemen: F1 nennt sie `Position.z` / `CarData.z`, die
+    // Pitwall-Engine erwartet sie als `PositionZ` / `CarDataZ` – und zwar
+    // ENTPACKT. Beides wird hier bedient.
+    const istZ =
+      /\.z$/i.test(name) ||
+      ['PositionZ', 'CarDataZ', 'Positionz', 'CarDataz'].includes(name);
+    if (istZ) {
+      // Aus `Position.z` wird `PositionZ` (Punkt weg, grosses Z)
+      const ziel = name.endsWith('.z')
+        ? name.slice(0, -2) + 'Z'
+        : name.charAt(0).toUpperCase() + name.slice(1, -1) + 'Z';
+      const before = this.topics[ziel];
+      const text = payloadText(payload);
+      if (text) {
+        // F1-Regelfall: { Payload: base64(raw deflate) }
+        const entpackt = entpackeZ(text);
+        this.topics[ziel] = entpackt === null ? payload : deepMerge(before, entpackt);
+        if (entpackt !== null && !this.zGesehen) {
+          this.zGesehen = true;
+          this.entitled = true; // lohnt sich: F1 liefert die Themen
+          this.diag('z-entpackt: ' + ziel + ' – GPS/Telemetrie kommen an', true);
+        }
+      } else {
+        this.topics[ziel] =
+          isPlainObject(payload) || Array.isArray(payload) ? deepMerge(before, payload) : payload;
+      }
+      // Den rohen Namen nicht doppelt fuehren
+      if (name !== ziel) delete this.topics[name];
+      this.messages += 1;
+      this.lastMessageAt = Date.now();
+      this.noteDirectData(ziel);
+      return;
+    }
+    const vor = this.topics[name];
+    this.topics[name] =
+      isPlainObject(payload) || Array.isArray(payload) ? deepMerge(vor, payload) : payload;
+    this.messages += 1;
+    this.lastMessageAt = Date.now();
+    this.noteDirectData(name);
+  }

@@ -1928,3 +1928,67 @@ asyncTest('Ausweichroute: liefern beide nicht, zählt das als Fehlschlag', async
   assert.strictEqual(c.serverSnapshot, null);
   c.stop();
 });
+
+test('GPS: Position.z (base64 + raw deflate) wird zu PositionZ entpackt', () => {
+  const zlib = require('zlib');
+  const c = new lt.LiveTimingClient();
+  const inhalt = {
+    Position: [
+      { RacingNumber: 63, X: 1234.5, Y: 4321.25, Status: 'OnTrack', Speed: 291 },
+      { RacingNumber: 12, X: 1250.0, Y: 4310.5, Status: 'OnTrack', Speed: 288 },
+    ],
+  };
+  const deflate = zlib.deflateRawSync(Buffer.from(JSON.stringify(inhalt), 'utf8'));
+  c.apply('Position.z', { Payload: deflate.toString('base64') });
+  const pos = c.topics.PositionZ;
+  assert.ok(pos, 'das Entpackte muss unter PositionZ liegen');
+  assert.ok(Array.isArray(pos.Position), 'Inhalt ist die Positionsliste');
+  assert.strictEqual(pos.Position.length, 2);
+  assert.strictEqual(pos.Position[0].RacingNumber, 63);
+  assert.strictEqual(pos.Position[0].X, 1234.5);
+  assert.strictEqual(c.topics['Position.z'], undefined, 'der rohe Name bleibt nicht stehen');
+  assert.strictEqual(c.entitled, true, 'ein geliefertes .z lohnt sich dauerhaft');
+});
+
+test('GPS: zwei Deltas werden zusammengeführt, nicht ersetzt', () => {
+  const zlib = require('zlib');
+  const c = new lt.LiveTimingClient();
+  const packe = (liste) => ({
+    Payload: zlib.deflateRawSync(Buffer.from(JSON.stringify({ Position: liste }), 'utf8')).toString('base64'),
+  });
+  c.apply('Position.z', packe([{ RacingNumber: 63, X: 100, Y: 200 }]));
+  c.apply('Position.z', packe([{ RacingNumber: 63, X: 110, Y: 210 }]));
+  const pos = c.topics.PositionZ.Position;
+  assert.strictEqual(pos.length, 1, 'dasselbe Auto bleibt ein Eintrag');
+  assert.strictEqual(pos[0].X, 110, 'die neue Koordinate gewinnt');
+});
+
+test('GPS: zlib-Header statt raw deflate wird ebenfalls gelesen', () => {
+  const zlib = require('zlib');
+  const c = new lt.LiveTimingClient();
+  const deflate = zlib.deflateSync(Buffer.from(JSON.stringify({ Position: [{ RacingNumber: 1, X: 5, Y: 6 }] }), 'utf8'));
+  c.apply('CarData.z', { Payload: deflate.toString('base64') });
+  assert.ok(c.topics.CarDataZ, 'auch die zlib-Variante muss durchgehen');
+  assert.strictEqual(c.topics.CarDataZ.Position[0].RacingNumber, 1);
+});
+
+test('GPS: unbrauchbarer Payload zerstört nichts', () => {
+  const c = new lt.LiveTimingClient();
+  c.apply('PositionZ', { Position: [{ RacingNumber: 44, X: 1, Y: 2 }] });
+  c.apply('Position.z', { Payload: '!!!kein-base64!!!' });
+  assert.ok(c.topics.PositionZ, 'der vorhandene Stand bleibt erhalten');
+});
+
+asyncTest('Ausweichroute ausgeschaltet: auch die zweite Adresse bleibt aus', async () => {
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;                                   // Anwender hat das Backup abgeschaltet
+  c.fallbackUrl2 = 'https://radarf1.dronepix.at/api/live';
+  c.stopRequested = false;
+  c.backupMode = 'primary';
+  let aufgerufen = 0;
+  c.backupFetch = async () => { aufgerufen += 1; return { ok: false, status: 502 }; };
+  await c.pollBackup();
+  assert.strictEqual(aufgerufen, 0, 'keine Abfrage, wenn das Backup aus ist');
+  assert.strictEqual(c.serverSnapshot, null);
+  c.stop();
+});

@@ -18,6 +18,8 @@
  * Frames sind mit 0x1E (Record Separator) getrennt.
  */
 
+import { inflate, inflateRaw } from 'pako';
+
 const NEGOTIATE_URL = 'https://livetiming.formula1.com/signalrcore/negotiate?negotiateVersion=1';
 const WS_URL = 'wss://livetiming.formula1.com/signalrcore';
 /** Seit 2026 verlangt der Hub hub=Streaming, sonst antwortet der Upgrade mit 404. */
@@ -205,6 +207,76 @@ function deepMerge(target: any, patch: any): any {
   return patch === undefined ? target : patch;
 }
 
+/** base64-Text in Bytes verwandeln (ohne Atlas-abhaengige Funktionen). */
+function base64NachBytes(text: string): Uint8Array {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const sauber = String(text).replace(/[^A-Za-z0-9+/]/g, '');
+  const bytes: number[] = [];
+  let puffer = 0;
+  let bits = 0;
+  for (const zeichen of sauber) {
+    const wert = alphabet.indexOf(zeichen);
+    if (wert < 0) continue;
+    puffer = (puffer << 6) | wert;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((puffer >> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+/** Bytes als UTF-8-Text – mit Rueckfall, falls TextDecoder fehlt. */
+function bytesNachText(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    let bausteine = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+      bausteine += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 8192)) as any);
+    }
+    return bausteine;
+  }
+}
+
+/**
+ * F1 liefert die GPS- und Telemetriethemen als `Position.z` / `CarData.z`:
+ * ein JSON-Text, dessen Feld `Payload` base64 ueber RAW DEFLATE ist – ohne
+ * gzip- und ohne zlib-Header. Deshalb werden beide Entpacker versucht.
+ */
+function entpackeZ(text: string): any {
+  const bytes = base64NachBytes(text);
+  if (bytes.length < 2) return null;
+  for (const werkzeug of [inflateRaw, inflate]) {
+    try {
+      const offen = werkzeug(bytes);
+      const alsText = bytesNachText(offen).trim();
+      if (!alsText) continue;
+      try {
+        return JSON.parse(alsText);
+      } catch {
+        return null;
+      }
+    } catch {
+      /* naechste Variante */
+    }
+  }
+  return null;
+}
+
+/** Holt den base64-Text aus einem .z-Payload (Feld `Payload`). */
+function payloadText(payload: any): string {
+  if (typeof payload === 'string') return payload;
+  if (isPlainObject(payload)) {
+    for (const schluessel of ['Payload', 'payload', 'Data', 'data']) {
+      const wert = payload[schluessel];
+      if (typeof wert === 'string' && wert.length > 8) return wert;
+    }
+  }
+  return '';
+}
+
 /** F1 liefert Payloads teils als JSON-Text statt als Objekt. */
 function jsonMaybe(value: any): any {
   if (typeof value === 'string') {
@@ -248,6 +320,37 @@ function mergeCookies(...parts: Array<string | null | undefined>): string {
  * React Native liefert Set-Cookie je nach Plattform unterschiedlich – deshalb
  * werden alle Varianten durchprobiert und per Regex gesucht.
  */
+/** Namen der Set-Cookie-Eintraege einer Antwort - fuer die Diagnose ohne Werte. */
+function cookieNamen(headers: any): string[] {
+  const roh: string[] = [];
+  try {
+    if (typeof headers?.getSetCookie === 'function') {
+      const alle = headers.getSetCookie();
+      if (Array.isArray(alle)) roh.push(...alle.map(String));
+    }
+  } catch {
+    /* aeltere Engines kennen getSetCookie nicht */
+  }
+  for (const name of ['set-cookie', 'Set-Cookie']) {
+    try {
+      const wert = headers?.get?.(name);
+      if (wert) roh.push(String(wert));
+    } catch {
+      /* ignorieren */
+    }
+  }
+  const namen: string[] = [];
+  for (const zeile of roh.join(' ').split(/[,;]/)) {
+    const teil = zeile.trim();
+    if (!teil.includes('=')) continue;
+    const name = teil.slice(0, teil.indexOf('=')).trim();
+    // Attributwerte wie Path/Secure sind keine Cookie-Namen
+    if (/^(path|domain|expires|max-age|secure|httponly|samesite)$/i.test(name)) continue;
+    if (name && !namen.includes(name)) namen.push(name);
+  }
+  return namen;
+}
+
 function stickyFromHeaders(headers: any): string {
   const raw: string[] = [];
   try {
@@ -473,6 +576,20 @@ export class LiveTimingClient {
   transport: '' | 'ws' | 'poll' = '';
   /** Nur für Tests: alternativer WebSocket-Konstruktor (sonst der globale). */
   wsCtor: any = null;
+  /**
+   * iOS: React Native nutzt fuer fetch `same-origin` als Vorlage fuer
+   * credentials – der F1-Host ist fuer die App aber cross-origin. Damit wird
+   * das Sticky-Cookie des Load Balancers weder gespeichert noch gesendet, und
+   * jede Anfrage landet auf einem anderen Backend, das die Verbindungs-ID
+   * nicht kennt ("No Connection with that ID"). `include` schaltet den
+   * Cookie-Jar ein. Weil sich das nur am Geraet messen laesst, wechselt der
+   * Wert von Versuch zu Versuch.
+   */
+  private credsVersuch = false;
+  /** Hat der Feed die komprimierten GPS-/Telemetriethemen geliefert? */
+  private zGesehen = false;
+  /** A/B-Versuch: dieser Durchlauf bestellt die GPS-Themen mit. */
+  private zVersuch = false;
   /** Zweite Ausweichadresse (Relay zum Windows-PC). Leer = deaktiviert. */
   fallbackUrl2: string | null = FALLBACK_RELAY_URL;
   /** Nur für Tests: alternatives fetch für die Ausweichroute. */
@@ -488,9 +605,19 @@ export class LiveTimingClient {
   /** Schnellversuche mit frischen Tokens, bevor die Pause greift (Referenz: 8). */
   private quickTries = 0;
 
-  /** Themen dieses Abonnements – anonym ohne die Entitled-Ströme. */
+  /**
+   * Themen dieses Abonnements. Die GPS-/Telemetriethemen (`Position.z`,
+   * `CarData.z`) werden ABWECHSELND mitbestellt: So misst die Diagnose am
+   * Geraet selbst, ob F1 sie ohne Abo schickt. Kommen sie an, wird
+   * `entitled` dauerhaft gesetzt und jeder Versuch bestellt sie mit.
+   * Antwortet der Server auf ein Abo mit einem Fehler, wird `entitled`
+   * zurueckgesetzt und der naechste Versuch ist wieder anonym – die App
+   * faengt sich also selbst.
+   */
   private subTopics(): string[] {
-    return this.entitled ? [...TOPICS, ...ENTITLED_TOPICS] : [...TOPICS];
+    if (this.entitled) return [...TOPICS, ...ENTITLED_TOPICS];
+    this.zVersuch = !this.zVersuch;
+    return this.zVersuch ? [...TOPICS, ...ENTITLED_TOPICS] : [...TOPICS];
   }
   /** Nur für Tests: alternativer Fetch für den Diagnose-Beacon. */
   diagFetch: ((url: string, init: any) => Promise<any>) | null = null;
@@ -727,6 +854,10 @@ export class LiveTimingClient {
   }
 
   private async negotiate(): Promise<{ token: string; cookie: string; hubUrl: string }> {
+    // Pro Versuch abwechselnd mit und ohne Cookie-Jar, damit die Diagnose
+    // vom Geraet zeigt, welcher Weg das Sticky-Cookie wirklich mitnimmt.
+    this.credsVersuch = !this.credsVersuch;
+    const creds = this.credsVersuch ? 'include' : 'same-origin';
     // 1) Preflight: genau so macht es der Referenz-Client – ohne dieses Cookie
     //    kennt das Backend, das den WebSocket-Upgrade beantwortet, das Token
     //    nicht und antwortet mit HTTP 404.
@@ -736,6 +867,7 @@ export class LiveTimingClient {
         NEGOTIATE_URL,
         {
           method: 'OPTIONS',
+          credentials: creds,
           headers: {
             'User-Agent': USER_AGENT,
             Origin: ORIGIN,
@@ -746,6 +878,10 @@ export class LiveTimingClient {
         4000,
       );
       cookie = stickyFromHeaders(pre.headers);
+      this.diag(
+        `neg-headers: creds=${creds} set-cookie=[${cookieNamen(pre.headers).join(",")}]`,
+        true,
+      );
     } catch {
       cookie = '';
     }
@@ -755,6 +891,7 @@ export class LiveTimingClient {
       NEGOTIATE_URL,
       {
         method: 'POST',
+        credentials: creds,
         headers: {
           'User-Agent': USER_AGENT,
           Accept: 'application/json',
@@ -776,7 +913,17 @@ export class LiveTimingClient {
     const token: string = data?.connectionToken || data?.connectionId || '';
     if (!token) throw new Error('Kein connectionToken in der Antwort');
     this.cookie = cookie;
-    return { token, cookie, hubUrl: String(data?.url ?? '').trim() };
+    const hubUrl = String(data?.url ?? '').trim();
+    // Diagnose ohne geheime Werte: nur Feldnamen, Laengen, das Hub-Feld.
+    this.diag(
+      `neg-ok: creds=${creds} hub=${hubUrl || "leer"} tok=${token.length} cookie=[${cookie
+        .split(";")
+        .map((t) => t.split('=')[0].trim())
+        .filter(Boolean)
+        .join(',')}] felder=${Object.keys(data || {}).join(',')}`,
+      true,
+    );
+    return { token, cookie, hubUrl };
   }
 
   /** Beendet eine laufende Polling-Schleife, falls vorhanden. */
@@ -1073,6 +1220,7 @@ export class LiveTimingClient {
         fn();
       };
 
+      const variante = suffix;
       const open = async () => {
         try {
           // WebSocket in diesem Zyklus mehrfach gescheitert? Dann spricht der
@@ -1152,6 +1300,12 @@ export class LiveTimingClient {
           };
 
           ws.onerror = (event: any) => {
+            this.diag(
+              `ws-ko: variante=${variante || ``} tok=${token.length} cookie=${cookie ? 1 : 0} ${String(
+                (event as any)?.message ?? '',
+              ).slice(0, 40)}`,
+              true,
+            );
             settle(() => {
               this.wsFailStreak += 1;
               reject(new Error(`WebSocket-Fehler ${event?.message ?? ''}`.trim()));
@@ -1165,6 +1319,10 @@ export class LiveTimingClient {
             this.connecting = false;
             if (this.pingTimer) clearInterval(this.pingTimer);
             if (!settled) {
+              this.diag(
+                `ws-zu: variante=${variante || ``} code=${code ?? `?`} ${reason.slice(0, 40)}`,
+                true,
+              );
               settle(() => {
                 this.wsFailStreak += 1;
                 reject(new Error(`Geschlossen (code ${code ?? '?'}) ${reason}`.slice(0, 120)));
@@ -1283,6 +1441,10 @@ export class LiveTimingClient {
     // Kandidaten der Reihe nach: zuerst der eingestellte Spiegel (reichere
     // Daten: beste Runde, Reifen), dann das Relay zum Windows-PC. Der erste,
     // der brauchbares JSON liefert, gewinnt.
+    // Die Ausweichroute ist EINE Einstellung: ist sie ausgeschaltet, bleibt
+    // auch die zweite Adresse aus – der Anwender hat das Backup bewusst abgewaehlt
+    // (29.11.2026) und die App soll aus eigener Kraft laufen.
+    if (!this.fallbackUrl) return;
     const kandidaten = [this.fallbackUrl, this.fallbackUrl2].filter(
       (u): u is string => typeof u === 'string' && u.trim() !== '',
     );
@@ -1454,11 +1616,46 @@ export class LiveTimingClient {
   pitwallSnapshot: any = null;
 
   private apply(topic: string, payload: any): void {
-    const before = this.topics[topic];
-    this.topics[topic] = isPlainObject(payload) || Array.isArray(payload) ? deepMerge(before, payload) : payload;
+    const name = String(topic);
+    // GPS-/Telemetriethemen: F1 nennt sie `Position.z` / `CarData.z`, die
+    // Pitwall-Engine erwartet sie als `PositionZ` / `CarDataZ` – und zwar
+    // ENTPACKT. Beides wird hier bedient.
+    const istZ =
+      /\.z$/i.test(name) ||
+      ['PositionZ', 'CarDataZ', 'Positionz', 'CarDataz'].includes(name);
+    if (istZ) {
+      // Aus `Position.z` wird `PositionZ` (Punkt weg, grosses Z)
+      const ziel = name.endsWith('.z')
+        ? name.slice(0, -2) + 'Z'
+        : name.charAt(0).toUpperCase() + name.slice(1, -1) + 'Z';
+      const before = this.topics[ziel];
+      const text = payloadText(payload);
+      if (text) {
+        // F1-Regelfall: { Payload: base64(raw deflate) }
+        const entpackt = entpackeZ(text);
+        this.topics[ziel] = entpackt === null ? payload : deepMerge(before, entpackt);
+        if (entpackt !== null && !this.zGesehen) {
+          this.zGesehen = true;
+          this.entitled = true; // lohnt sich: F1 liefert die Themen
+          this.diag('z-entpackt: ' + ziel + ' – GPS/Telemetrie kommen an', true);
+        }
+      } else {
+        this.topics[ziel] =
+          isPlainObject(payload) || Array.isArray(payload) ? deepMerge(before, payload) : payload;
+      }
+      // Den rohen Namen nicht doppelt fuehren
+      if (name !== ziel) delete this.topics[name];
+      this.messages += 1;
+      this.lastMessageAt = Date.now();
+      this.noteDirectData(ziel);
+      return;
+    }
+    const vor = this.topics[name];
+    this.topics[name] =
+      isPlainObject(payload) || Array.isArray(payload) ? deepMerge(vor, payload) : payload;
     this.messages += 1;
     this.lastMessageAt = Date.now();
-    this.noteDirectData(topic);
+    this.noteDirectData(name);
   }
 
   /**
@@ -1525,6 +1722,13 @@ export class LiveTimingClient {
     } else if (kind === 3) {
       if (msg?.error) {
         this.detail = `Server: ${String(msg.error).slice(0, 120)}`;
+        // Abo-Themen bestellt, obwohl kein Abo besteht? Dann zurueck auf
+        // anonym – der naechste Versuch bekommt wieder einen Snapshot.
+        if (this.zVersuch || this.entitled) {
+          this.entitled = false;
+          this.zVersuch = false;
+          this.diag('z-abgelehnt: ' + String(msg.error).slice(0, 60) + ' – bestelle anonym weiter', true);
+        }
         this.emit();
         return;
       }

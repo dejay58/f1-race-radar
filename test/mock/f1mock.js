@@ -121,29 +121,40 @@ function deltaRundenwechsel() {
   };
 }
 
-/** Position.z: JSON-Text aus base64 + raw deflate (kein gzip-Header!). */
-function positionZ() {
-  const obj = {};
-  FAHRER_2026.forEach(([nr], i) => {
-    obj[nr] = {
-      Entries: [
-        {
-          Utc: '2026-11-29T16:01:00.000Z',
-          X: 1000 + i * 10,
-          Y: 2000 + i * 5,
-          Z: 0,
-          Status: 'OnTrack',
-          Speed: 290 + i,
-          Gear: 7,
-          RPM: 10500,
-          Throttle: 99,
-          Brake: 0,
-          DRS: 2,
-        },
-      ],
-    };
-  });
-  const deflate = zlib.deflateRawSync(Buffer.from(JSON.stringify(obj), 'utf8'), { level: 6 });
+/**
+ * Position.z im ECHTEN F1-Format: ein JSON-TEXT, dessen Feld `Payload`
+ * base64 ueber RAW DEFLATE ist (kein gzip-, kein zlib-Header).
+ * Inhalt: { Position: [ { RacingNumber, X, Y, Status, ... } ] } – so liest es
+ * die Pitwall-Engine fuer die Streckenkarte.
+ */
+function positionZ(anzahl) {
+  const n = anzahl || FAHRER_2026.length;
+  const liste = FAHRER_2026.slice(0, n).map(([nr], i) => ({
+    RacingNumber: Number(nr),
+    X: 1234.5 + i * 12.5,
+    Y: 4321.25 - i * 7.75,
+    Z: 0,
+    Status: 'OnTrack',
+    Speed: 285 + i,
+    Gear: 7,
+    RPM: 10400 + i,
+    Throttle: 98,
+    Brake: 0,
+    DRS: 2,
+    Date: '2026-11-29T16:05:0' + (i % 10) + '.000Z',
+  }));
+  const json = JSON.stringify({ Position: liste });
+  const deflate = zlib.deflateRawSync(Buffer.from(json, 'utf8'), { level: 6 });
+  return { Payload: deflate.toString('base64') };
+}
+
+function carDataZ() {
+  const liste = FAHRER_2026.slice(0, 3).map(([nr]) => ({
+    RacingNumber: Number(nr),
+    Channels: { '0': [10400], '2': [291], '3': [7], '4': [99], '5': [0] },
+    Date: '2026-11-29T16:05:00.000Z',
+  }));
+  const deflate = zlib.deflateRawSync(Buffer.from(JSON.stringify({ Entries: liste }), 'utf8'), { level: 6 });
   return { Payload: deflate.toString('base64') };
 }
 
@@ -300,6 +311,11 @@ function startMock(opts) {
                   arguments: ['Position.z', positionZ()],
                 }) + SEP);
                 statistik.positionZGesendet += 1;
+              } else if (n % 4 === 3 && themen.indexOf('CarDataZ') !== -1) {
+                ws.send(JSON.stringify({
+                  type: 1, target: 'feed', invocationId: '5',
+                  arguments: ['CarData.z', carDataZ()],
+                }) + SEP);
               }
               } catch (e) {
                 statistik.fehler.push('Delta-Fehler: ' + String(e && e.message || e));
@@ -338,4 +354,4 @@ function startMock(opts) {
   });
 }
 
-module.exports = { startMock, snapshot, deltaRundenwechsel, positionZ, FAHRER_2026, SEP };
+module.exports = { startMock, snapshot, deltaRundenwechsel, positionZ, carDataZ, FAHRER_2026, SEP };

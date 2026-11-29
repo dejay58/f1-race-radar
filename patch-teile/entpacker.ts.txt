@@ -1,0 +1,69 @@
+/** base64-Text in Bytes verwandeln (ohne Atlas-abhaengige Funktionen). */
+function base64NachBytes(text: string): Uint8Array {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const sauber = String(text).replace(/[^A-Za-z0-9+/]/g, '');
+  const bytes: number[] = [];
+  let puffer = 0;
+  let bits = 0;
+  for (const zeichen of sauber) {
+    const wert = alphabet.indexOf(zeichen);
+    if (wert < 0) continue;
+    puffer = (puffer << 6) | wert;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((puffer >> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+/** Bytes als UTF-8-Text – mit Rueckfall, falls TextDecoder fehlt. */
+function bytesNachText(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    let bausteine = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+      bausteine += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 8192)) as any);
+    }
+    return bausteine;
+  }
+}
+
+/**
+ * F1 liefert die GPS- und Telemetriethemen als `Position.z` / `CarData.z`:
+ * ein JSON-Text, dessen Feld `Payload` base64 ueber RAW DEFLATE ist – ohne
+ * gzip- und ohne zlib-Header. Deshalb werden beide Entpacker versucht.
+ */
+function entpackeZ(text: string): any {
+  const bytes = base64NachBytes(text);
+  if (bytes.length < 2) return null;
+  for (const werkzeug of [inflateRaw, inflate]) {
+    try {
+      const offen = werkzeug(bytes);
+      const alsText = bytesNachText(offen).trim();
+      if (!alsText) continue;
+      try {
+        return JSON.parse(alsText);
+      } catch {
+        return null;
+      }
+    } catch {
+      /* naechste Variante */
+    }
+  }
+  return null;
+}
+
+/** Holt den base64-Text aus einem .z-Payload (Feld `Payload`). */
+function payloadText(payload: any): string {
+  if (typeof payload === 'string') return payload;
+  if (isPlainObject(payload)) {
+    for (const schluessel of ['Payload', 'payload', 'Data', 'data']) {
+      const wert = payload[schluessel];
+      if (typeof wert === 'string' && wert.length > 8) return wert;
+    }
+  }
+  return '';
+}
