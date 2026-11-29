@@ -9,6 +9,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button, Card, Chip, KeyValue, SectionTitle, Toggle } from '../components/ui';
+import {
+  dauerbetriebInfo,
+  dauerbetriebStarten,
+  dauerbetriebStoppen,
+  dauerbetriebVerfuegbar,
+} from '../lib/dauerbetrieb';
 import { cancelEverything, sendTestNow } from '../lib/notifications';
 import { REMINDER_SOUNDS } from '../lib/reminderSounds';
 import { fmtFull } from '../lib/time';
@@ -142,6 +148,11 @@ function OtaCard() {
 }
 
 export function EinstellungenScreen({ state }: { state: AppState }) {
+  const [dauer, setDauer] = useState(dauerbetriebInfo());
+  useEffect(() => {
+    // Erst fragen, ob das Bauteil da ist – sonst wuerde die Zeile luegen.
+    void dauerbetriebVerfuegbar().then(() => setDauer(dauerbetriebInfo()));
+  }, []);
   const [permission, setPermission] = useState<string>('…');
   const [testing, setTesting] = useState(false);
 
@@ -289,6 +300,28 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
           hint="Verbindet, sobald ein Session-Fenster beginnt"
           value={s.liveAutoConnect}
           onChange={(v) => void state.updateSettings({ liveAutoConnect: v })}
+        />
+        <Toggle
+          label="Dauerbetrieb – Bildschirm bleibt an"
+          hint="Ohne ihn geht das Gerät mitten im Rennen aus und iOS hält die Live-Daten an. Kostet Strom."
+          value={s.dauerbetrieb !== false}
+          onChange={(v) => {
+            void state.updateSettings({ dauerbetrieb: v });
+            // Sofort umsetzen, nicht erst beim nächsten App-Start.
+            void (v ? dauerbetriebStarten('schalter-an') : dauerbetriebStoppen('schalter-aus')).then(
+              () => setDauer(dauerbetriebInfo()),
+            );
+          }}
+        />
+        <KeyValue
+          k="Dauerbetrieb auf diesem Gerät"
+          v={
+            dauer.verfuegbar
+              ? dauer.aktiv
+                ? 'eingeschaltet – Bildschirm bleibt wach'
+                : 'verfügbar, gerade ausgeschaltet'
+              : dauer.meldung || 'nicht verfügbar'
+          }
         />
         <Toggle
           label="Backup über Webspace"

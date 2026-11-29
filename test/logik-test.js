@@ -640,11 +640,17 @@ test('Senderfilter gilt auch für Trainings', () => {
 asyncTest('Gerätespeicher ergänzt leadPractice beim Laden alter Einstellungen', async () => {
   const alt = Object.assign({}, S);
   delete alt.leadPractice;
+  delete alt.dauerbetrieb;   // Stand aus Build 14: den Dauerbetrieb gab es da noch nicht
   await st2.storage.saveSettings(alt);
   const geladen = await st2.storage.loadSettings();
   assert.strictEqual(geladen.leadPractice, 10);
   assert.strictEqual(geladen.leadRace, 30);
   assert.strictEqual(geladen.reminderSound, 'flyby');
+  assert.strictEqual(
+    geladen.dauerbetrieb,
+    true,
+    'Dauerbetrieb muss für bestehende Installationen nachgezogen werden',
+  );
 });
 
 /* ---------------- 13. Demo/Backup: Normalisierung (Absturz-Fix) ---------------- */
@@ -2009,4 +2015,87 @@ asyncTest('Ausweichroute ausgeschaltet: auch die zweite Adresse bleibt aus', asy
   assert.strictEqual(aufgerufen, 0, 'keine Abfrage, wenn das Backup aus ist');
   assert.strictEqual(c.serverSnapshot, null);
   c.stop();
+});
+
+/* ---------------- 23. Dauerbetrieb („immer an") ---------------- */
+// iOS friert JavaScript ein, sobald der Bildschirm ausgeht: Am 29.11.2026
+// standen deshalb Live-Daten UND Diagnose-Beacon still, obwohl die App offen
+// war (im Log fehlen ab 16:50 alle Pakete). Der Dauerbetrieb hält das Gerät
+// wach – und darf die App niemals zum Absturz bringen, falls das native
+// Bauteil fehlt, denn Funk-Updates dürfen keine neuen nativen Module
+// mitbringen (Build 14 enthält expo-keep-awake nur als Abhängigkeit von expo).
+//
+// Alle Fälle in EINER sequenziellen Prüfung: Sie teilen sich den Testhaken
+// dauerbetriebTest.modul und den internen Zustand, parallel liefen sie
+// einander in die Quere.
+const dauer = require('/tmp/tsout/dauerbetrieb.js');
+
+test('Dauerbetrieb: Standard ist EIN', () => {
+  const t = require('/tmp/tsout/types.js');
+  assert.strictEqual(t.DEFAULT_SETTINGS.dauerbetrieb, true, 'ohne ihn geht das Gerät mitten im Rennen aus');
+});
+
+asyncTest('Dauerbetrieb: wach halten, freigeben, fehlendes Bauteil, Fehler, Audio', async () => {
+  // --- 1. Einschalten und wieder freigeben -------------------------------
+  const rufe = [];
+  dauer.dauerbetriebTest.modul = {
+    isAvailableAsync: async () => true,
+    activateKeepAwakeAsync: async (tag) => { rufe.push('an:' + tag); },
+    deactivateKeepAwake: async (tag) => { rufe.push('aus:' + tag); },
+  };
+  const an = await dauer.dauerbetriebStarten('app-offen');
+  assert.strictEqual(an.verfuegbar, true, 'Bauteil muss als vorhanden gemeldet werden');
+  assert.strictEqual(an.aktiv, true, 'Bildschirm muss wach gehalten werden');
+  assert.strictEqual(an.grund, 'app-offen');
+  assert.strictEqual(an.meldung, '', 'ohne Fehler keine Meldung');
+  const aus = await dauer.dauerbetriebStoppen('hintergrund');
+  assert.strictEqual(aus.aktiv, false, 'Ausschalten muss wirken – sonst läuft der Akku leer');
+  assert.strictEqual(rufe.length, 2, 'genau ein Einschalten, ein Ausschalten, gesehen: ' + JSON.stringify(rufe));
+  assert.strictEqual(rufe[0].slice(3), rufe[1].slice(4), 'dieselbe Kennung beim Freigeben');
+
+  // --- 2. Bauteil fehlt: App läuft trotzdem ------------------------------
+  let aktiviert = 0;
+  dauer.dauerbetriebTest.modul = {
+    isAvailableAsync: async () => false,
+    activateKeepAwakeAsync: async () => { aktiviert += 1; },
+    deactivateKeepAwake: async () => {},
+  };
+  const fehlt = await dauer.dauerbetriebStarten('app-offen');
+  assert.strictEqual(fehlt.verfuegbar, false);
+  assert.strictEqual(fehlt.aktiv, false);
+  assert.strictEqual(aktiviert, 0, 'ohne Bauteil darf nichts aktiviert werden');
+  assert.ok(fehlt.meldung.length > 10, 'Klartext statt leerer Zeile: ' + fehlt.meldung);
+
+  // --- 3. Prüfung wirft: kein Absturz, Ursache lesbar --------------------
+  dauer.dauerbetriebTest.modul = {
+    isAvailableAsync: async () => { throw new Error('natives Modul fehlt'); },
+    activateKeepAwakeAsync: async () => {},
+    deactivateKeepAwake: async () => {},
+  };
+  const wurf = await dauer.dauerbetriebStarten('app-offen');
+  assert.strictEqual(wurf.aktiv, false);
+  assert.ok(/natives Modul fehlt/.test(wurf.meldung), 'Ursache muss lesbar sein: ' + wurf.meldung);
+  // Ausschalten darf auch dann nicht werfen
+  const zu = await dauer.dauerbetriebStoppen('test');
+  assert.strictEqual(zu.aktiv, false);
+
+  // --- 4. Audio-Sitzung für den Hintergrund ------------------------------
+  let modus = null;
+  dauer.dauerbetriebTest.audio = async (m) => { modus = m; };
+  const ok = await dauer.dauerbetriebHintergrund();
+  assert.strictEqual(ok, true);
+  assert.strictEqual(modus.shouldPlayInBackground, true, 'App darf im Hintergrund weiterlaufen');
+  assert.strictEqual(modus.playsInSilentMode, true, 'Töne auch bei lautlosem Schalter');
+  assert.strictEqual(modus.interruptionMode, 'mixWithOthers', 'Navi oder Musik nicht abwürgen');
+  assert.strictEqual(dauer.dauerbetriebInfo().hintergrund, true);
+
+  // --- 5. Audio-Fehler wird gemeldet, nicht geworfen ---------------------
+  dauer.dauerbetriebTest.audio = async () => { throw new Error('keine Audio-Sitzung'); };
+  const audioKo = await dauer.dauerbetriebHintergrund();
+  assert.strictEqual(audioKo, false);
+  assert.ok(/keine Audio-Sitzung/.test(dauer.dauerbetriebInfo().meldung));
+
+  dauer.dauerbetriebTest.modul = null;
+  dauer.dauerbetriebTest.audio = null;
+  dauer.dauerbetriebTest.protokoll.length = 0;
 });

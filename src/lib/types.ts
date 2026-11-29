@@ -97,6 +97,12 @@ export interface Settings {
   flagSounds: boolean;
   /** Ton der Erinnerungen: 'default' | 'ping' | 'beep' | 'chime' | 'horn' | 'engine' | 'flyby' (Standard) */
   reminderSound: string;
+  /**
+   * Dauerbetrieb („immer an"): Der Bildschirm bleibt wach, solange die App offen
+   * ist. Nötig, weil iOS JavaScript einfriert, sobald das Gerät ausgeht – die
+   * Live-Daten und der Diagnose-Beacon standen dann still (Befund 29.11.2026).
+   */
+  dauerbetrieb: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -114,6 +120,11 @@ export const DEFAULT_SETTINGS: Settings = {
   useFallbackServer: true,
   flagSounds: true,
   reminderSound: 'flyby',
+  // Standard EIN: Ohne ihn geht das Gerät mitten im Rennen aus und die
+  // Verbindung steht still. Wer Strom sparen will, schaltet ihn in den
+  // Einstellungen ab. storage.loadSettings() mischt DEFAULT_SETTINGS vor die
+  // gespeicherten Werte, also bekommen auch bestehende Installationen das Feld.
+  dauerbetrieb: true,
 };
 
 /** Rohdaten des Kalender-APIs (jolpica / Ergast-Format) */

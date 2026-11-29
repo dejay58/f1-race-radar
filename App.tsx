@@ -8,14 +8,22 @@
 
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
+import * as Updates from 'expo-updates';
 import React, { useEffect, useState } from 'react';
-import { Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { AppState as GeraeteZustand, Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 
 import { Loader } from './src/components/ui';
 import { EinstellungenScreen } from './src/screens/Einstellungen';
 import { LiveScreen } from './src/screens/Live';
 import { TermineScreen } from './src/screens/Termine';
 import { UebersichtScreen } from './src/screens/Uebersicht';
+import {
+  dauerbetriebHintergrund,
+  dauerbetriebInfo,
+  dauerbetriebStarten,
+  dauerbetriebStoppen,
+} from './src/lib/dauerbetrieb';
+import { liveClient } from './src/lib/liveTiming';
 import { configureNotifications } from './src/lib/notifications';
 import { useAppState } from './src/state/useAppState';
 import { colors, fonts, spacing } from './src/theme';
@@ -46,6 +54,59 @@ export default function App(): React.JSX.Element {
     void Notifications.getLastNotificationResponseAsync().then(openFromResponse).catch(() => {});
     return () => sub.remove();
   }, []);
+
+  // Diagnose APP-WEIT scharf schalten. Bisher geschah das erst beim Öffnen des
+  // Live-Tabs – lief die App in der Übersicht, blieb die Blackbox stumm und jede
+  // Ursache am Gerät war eine Vermutung (genau so passiert am 29.11.2026).
+  useEffect(() => {
+    liveClient.diagUpdateId = Updates.updateId ? String(Updates.updateId).slice(0, 8) : 'embedded';
+    liveClient.diagEnabled = true;
+    liveClient.diag('app-start: dauer=' + (state.settings.dauerbetrieb ? 'an' : 'aus'), true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Dauerbetrieb, Hebel 2: Audio-Sitzung für den Hintergrund stellen. Wirkt
+  // vollständig erst mit UIBackgroundModes in der Info.plist (nächster Build),
+  // die Töne bei lautlosem Schalter gelten sofort.
+  useEffect(() => {
+    void dauerbetriebHintergrund().then(() => {
+      liveClient.diag(
+        'dauer-audio: ' + (dauerbetriebInfo().hintergrund ? 'gesetzt' : 'nicht gesetzt'),
+        true,
+      );
+    });
+  }, []);
+
+  const dauerWunsch = state.settings.dauerbetrieb !== false;
+
+  // Dauerbetrieb, Hebel 1: Bildschirm wach halten. Nur im Vordergrund – beim
+  // Weggehen wird ausgeschaltet, sonst läuft der Akku leer.
+  useEffect(() => {
+    if (!dauerWunsch) {
+      void dauerbetriebStoppen('schalter-aus').then(() => {
+        liveClient.diag('dauer: ausgeschaltet (Schalter)', true);
+      });
+      return;
+    }
+    void dauerbetriebStarten('app-offen').then((i) => {
+      liveClient.diag(
+        'dauer: verfuegbar=' +
+          (i.verfuegbar ? 1 : 0) +
+          ' aktiv=' +
+          (i.aktiv ? 1 : 0) +
+          ' grund=' +
+          i.grund +
+          (i.meldung ? ' meldung=' + i.meldung : ''),
+        true,
+      );
+    });
+    const hoeren = GeraeteZustand.addEventListener('change', (z: string) => {
+      if (z === 'active') void dauerbetriebStarten('vordergrund');
+      else void dauerbetriebStoppen('hintergrund');
+    });
+    return () => hoeren.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dauerWunsch]);
 
   const liveActive = state.live.connection.connected || state.liveAutoWindow.active;
 

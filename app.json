@@ -27,7 +27,11 @@
         "CFBundleDisplayName": "F1 Radar",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": false
-        }
+        },
+        "UIBackgroundModes": [
+          "audio",
+          "fetch"
+        ]
       },
       "config": {
         "usesNonExemptEncryption": false
