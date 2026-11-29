@@ -41,6 +41,7 @@ nötig ist („over the air", kurz OTA). Geprüft und eingebaut am 27.11.2026:
 | Update 11 | 28.11.2026 · `01a223a0` · `0fdf572` · Beacon: 404-Antworttext als eigenes Kurzpaket (wurde vorher bei 120 Zeichen abgeschnitten) |
 | Update 12 | 28.11.2026 · `01a223b3` · `b9b1fa4` · **`_deleted`-Marke wird ausgewertet** – aufgegebene Autos verschwinden aus der Live-Tabelle, statt stehen zu bleiben |
 | Update 13 | 29.11.2026 · `01a22766` · `e2b68d2` · **Ausweichroute nutzbar**: der Pitwall-Spiegel wird in die Live-Tabelle übersetzt (22 Fahrer, Rennleitung, Wetter) |
+| Update 14 | 29.11.2026 · `01a2276b` · `a543480` · **Polling-Handshake per POST** – behebt HTTP 404 mit der Meldung, dass SignalR die Verbindungs-ID nicht kennt |
 
 **Wo Sie es sehen:** *Mehr (Einstellungen) → Funk-Updates (OTA)*. Dort stehen Code-Fassung
 („eingebettet" = direkt aus dem Build, „per Funk-Update geladen" = nachgeladen), Kanal,
@@ -425,3 +426,31 @@ NODE_PATH=$PWD/node_modules node test/mock/spiegel.js
 Letzter Stand der Prüfung: **HTTP 200 · 22 Zeilen · 17 Rennleitungs-Meldungen · Wetter · OK**.
 Die Ausweichroute ist in den Einstellungen unter „Backup über Webspace" schaltbar und
 standardmäßig **ein**.
+
+
+### Der 404-Antworttext und was er bedeutet (29.11.2026)
+
+Update 11 hat den Antworttext der 404 erstmals als eigenes Kurzpaket geschickt – am Gerät
+angekommen mit Update 12 (`01a223b3`). Befund aus 92 Paketen:
+
+| Befund | Anzahl | Bedeutung |
+|---|---|---|
+| Antworttext der 404: `No Connection with that ID` | 6 | **SignalR kennt die Verbindungs-ID nicht** – keine Abo-Sperre, keine IP-Blockade |
+| `Polling: kein Handshake in der ersten Antwort` | 73 | der erste GET kann den Handshake nicht liefern |
+| `WebSocket-Fehler` | 7 | Upgrade stirbt |
+| `Zeitüberschreitung beim Verbindungsaufbau (15 s)` | 5 | |
+| `hub=negotiate` | – | negotiate liefert diesmal **doch** ein `url`-Feld |
+
+Ursache: Bei SignalR-LongPolling muss der Handshake `{"protocol":"json","version":1}` **als POST**
+an die Verbindungs-URL geschickt werden, **bevor** der erste GET etwas liefern kann. Die App hat
+nur GET gemacht – deshalb kannte das Backend die Verbindung nicht und der Handshake fehlte in der
+ersten Antwort.
+
+Update 14 sendet die Reihenfolge `POST Handshake → GET → POST Subscribe`. Abgesichert durch einen
+Test, der die Reihenfolge prüft (`POST:handshake → GET → POST:subscribe`), nicht nur die Inhalte.
+Zusätzlich abonniert das Polling jetzt `subTopics()` statt der festen Liste, also im Abo-Fall
+dieselben Themen wie das WebSocket.
+
+Damit ist die Abo-Gate-Theorie aus Update 9 endgültig widerlegt: Der Feed ist anonym erreichbar –
+beweisen lässt sich das am eigenen Webspace-Spiegel (`feed.connected: true`, `topicCount: 17`,
+`authenticated: false`). Nur unser Polling-Pfad war falsch.
