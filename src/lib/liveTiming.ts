@@ -880,6 +880,46 @@ export class LiveTimingClient {
         ...(cookie ? { Cookie: cookie } : {}),
       };
       const cand = `${candBase}id=${encodeURIComponent(token)}`;
+      const kopfzeilen: Record<string, string> = {
+        ...headers,
+        'Content-Type': 'text/plain;charset=UTF-8',
+      };
+      // SignalR-LongPolling beginnt mit dem Handshake als POST. Erst danach
+      // kennt das Backend die Verbindung und der GET liefert {type:0}.
+      // Befund vom Gerät (29.11.2026, Update 12): ohne diesen POST kam
+      //   HTTP 404 „No Connection with that ID"  und
+      //   „Polling: kein Handshake in der ersten Antwort" (73 Pakete).
+      this.diag(`poll-post: cookie=${cookie ? 'ja' : 'NEIN'} hub=${hubVorlage ?? 'negotiate'} url=${cand.slice(8, 60)}`, true);
+      let hand: any;
+      try {
+        hand = await req(
+          cand,
+          {
+            method: 'POST',
+            headers: kopfzeilen,
+            body: JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR,
+          },
+          10000,
+        );
+      } catch (e: any) {
+        koerper.push(`handshake-POST: ${String(e?.message ?? e).slice(0, 60)}`);
+        continue;
+      }
+      letzterStatus = hand?.status ?? 0;
+      if (!hand || hand.status === 404) {
+        let text = '';
+        try {
+          text = typeof hand?.text === 'function' ? String(await hand.text()) : '';
+        } catch {
+          text = '';
+        }
+        koerper.push(text.replace(/\s+/g, ' ').slice(0, 180) || `HTTP ${letzterStatus} (ohne Text)`);
+        continue;
+      }
+      if (!hand.ok) {
+        koerper.push(`handshake HTTP ${hand.status}`);
+        continue;
+      }
       this.diag(`poll-start: cookie=${cookie ? 'ja' : 'NEIN'} hub=${hubVorlage ?? 'negotiate'} url=${cand.slice(8, 64)}`, true);
       const res = await req(cand, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
       letzterStatus = res.status;
@@ -922,8 +962,12 @@ export class LiveTimingClient {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'text/plain;charset=UTF-8' },
         body:
-          JSON.stringify({ type: 1, invocationId: '1', target: 'Subscribe', arguments: [TOPICS] }) +
-          RECORD_SEPARATOR,
+          JSON.stringify({
+            type: 1,
+            invocationId: '1',
+            target: 'Subscribe',
+            arguments: [this.subTopics()],
+          }) + RECORD_SEPARATOR,
       },
       8000,
     );
@@ -933,7 +977,7 @@ export class LiveTimingClient {
       connected: true,
       connecting: false,
       status: 'live',
-      detail: `${TOPICS.length} Kanäle abonniert (Polling)`,
+      detail: `${this.subTopics().length} Kanäle abonniert (Polling)`,
       connects: this.connects + 1,
       startedAt: this.startedAt ?? Date.now(),
     });

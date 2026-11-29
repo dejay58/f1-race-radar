@@ -1243,13 +1243,16 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
   };
   const urls = [];
   const posts = [];
+  const reihenfolge = [];
   let gets = 0;
   c.pollFetch = async (url, opts) => {
     if (opts && opts.method === 'POST') {
       posts.push(String(opts.body));
+      reihenfolge.push('POST:' + (String(opts.body).includes('"protocol":"json"') ? 'handshake' : 'subscribe'));
       return { ok: true, status: 200, text: async () => '' };
     }
     urls.push(String(url));
+    reihenfolge.push('GET');
     gets += 1;
     if (gets === 1) {
       return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
@@ -1283,6 +1286,16 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
     );
     assert.ok(urls[0].startsWith('https://livetiming.formula1.com/'), 'Poll-URL muss am F1-Host bleiben');
     assert.ok(posts.some((b) => b.includes('"target":"Subscribe"')), 'Subscribe muss per POST raus');
+    // SignalR-LongPolling: der Handshake muss ALS POST raus, BEVOR der erste GET
+    // kommt. Ohne diese Reihenfolge antwortet F1 mit HTTP 404
+    // „No Connection with that ID" (Befund vom Gerät, 29.11.2026).
+    assert.ok(
+      posts.some((b) => b.includes('"protocol":"json"') && b.includes('"version":1')),
+      'der Handshake muss per POST geschickt werden',
+    );
+    assert.strictEqual(reihenfolge[0], 'POST:handshake', `Reihenfolge: ${reihenfolge.join(' → ')}`);
+    assert.strictEqual(reihenfolge[1], 'GET', `der erste GET kommt nach dem Handshake: ${reihenfolge.join(' → ')}`);
+    assert.strictEqual(reihenfolge[2], 'POST:subscribe', `Subscribe nach dem ersten GET: ${reihenfolge.join(' → ')}`);
     await sleep(120);
     assert.ok(seen.some((m) => m?.target === 'ExtrapolatedClock'), 'Frames aus dem Polling müssen ankommen');
   } finally {
