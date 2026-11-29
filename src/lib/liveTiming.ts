@@ -54,6 +54,13 @@ const DIAG_URL = 'https://radarf1.dronepix.at/f1diag.php';
 const DIAG_NTFY = 'https://ntfy.sh/***Kanalname-entfernt***';
 const DIAG_KEY = '***alter-Diagnose-Schluessel***';
 const RECORD_SEPARATOR = '\u001e';
+/** Fassung des Verbindungskerns – steht in jedem Diagnosepaket. */
+const KERN_VERSION = 18;
+/** Hoechstzahl Diagnosepakete pro Minute (Schutz vor einem Beacon-Sturm). */
+const DIAG_BUDGET = 40;
+/** Laengste Note im Diagnosepaket – vorher 120, das kappte genau die
+ *  entscheidende Auskunft (availableTransports) aus negotiate. */
+const DIAG_NOTE_MAX = 300;
 
 /** Kanäle, die ohne F1-TV-Abo geliefert werden */
 const TOPICS = [
@@ -629,6 +636,17 @@ export class LiveTimingClient {
   /** Nur für Tests: alternativer Fetch für den Diagnose-Beacon. */
   diagFetch: ((url: string, init: any) => Promise<any>) | null = null;
   private diagLast = 0;
+  /** Laufende Nummer der Diagnosepakete – macht die Reihenfolge lesbar. */
+  private diagSeq = 0;
+  private diagBudget = DIAG_BUDGET;
+  private diagFenster = 0;
+  /** Was der Server laut negotiate anbietet (z. B. ['WebSockets']). */
+  private serverTransports: string[] = [];
+  /** Zusatzfelder aus negotiate: Weiterleitung und Zutrittszeichen. */
+  private sslRedirect = false;
+  private accessToken = '';
+  /** A/B: jeder zweite WebSocket-Versuch laeuft OHNE Header-Parameter. */
+  private wsHeaderVersuch = 0;
   /** WebSocket-Fehlversuche im aktuellen Zyklus; ab 1 spricht der Klient HTTP. */
   private wsFailStreak = 0;
   /** Stoppsignal für die laufende Polling-Schleife. */
@@ -730,6 +748,13 @@ export class LiveTimingClient {
     this.quickTries = 0;
     this.stopRequested = false;
     this.attempts = 0;
+    // Startpaket IMMER mit force: es beweist, welche Fassung auf dem Geraet
+    // laeuft und ob die Diagnose ueberhaupt sendet.
+    this.diag(
+      `kern: v${KERN_VERSION} grund=${reason} wsVarianten=${WS_URL_VARIANTS.length} `
+        + `wsFehlstreak=${this.wsFailStreak} pollStreak=${this.pollFailStreak}`,
+      true,
+    );
     this.diag(`beginConnect: ${reason}`);
     this.directDetail = '';
     this.lastError = '';
@@ -811,7 +836,9 @@ export class LiveTimingClient {
       } catch (e: any) {
         const msg = String(e?.message ?? e);
         this.lastError = msg.slice(0, 140);
-        this.diag(`feed-fehler: ${msg.slice(0, 80)}`);
+        // MIT force: ohne sie schluckte die Drossel genau diese Zeile, und
+        // der WebSocket-Fehlversuch war im Log unsichtbar.
+        this.diag(`feed-fehler: ${msg.slice(0, 120)} streak=${this.wsFailStreak}`, true);
         const abgewiesen = /403|Forbidden|blocked/i.test(msg);
         if (abgewiesen) {
           this.blocked = true;
@@ -921,16 +948,43 @@ export class LiveTimingClient {
     if (!token) throw new Error('Kein connectionToken in der Antwort');
     this.cookie = cookie;
     const hubUrl = String(data?.url ?? '').trim();
-    // Diagnose ohne geheime Werte: nur Feldnamen, Laengen, das Hub-Feld.
+    // NEU (Kern 18): Die volle Auskunft aus negotiate. Vorher wurde die Note
+    // bei 120 Zeichen gekappt und 'availableTransports' – also ob F1 ueberhaupt
+    // Long-Polling anbietet – war nie lesbar. Nur Namen und Laengen, keine Werte.
+    const liste: any[] = Array.isArray(data?.availableTransports) ? data.availableTransports : [];
+    this.serverTransports = liste
+      .map((t: any) => String(t?.transport ?? t ?? '').trim())
+      .filter(Boolean);
+    this.sslRedirect = !!data?.useSslRedirect;
+    this.accessToken = String(data?.accessToken ?? '');
+    const cookieNamenListe = cookie
+      .split(';')
+      .map((t) => t.split('=')[0].trim())
+      .filter(Boolean)
+      .join(',');
     this.diag(
-      `neg-ok: creds=${creds} hub=${hubUrl || "leer"} tok=${token.length} cookie=[${cookie
-        .split(";")
-        .map((t) => t.split('=')[0].trim())
-        .filter(Boolean)
-        .join(',')}] felder=${Object.keys(data || {}).join(',')}`,
+      `neg: transports=[${this.serverTransports.join('|') || 'keine'}] ssl=${
+        this.sslRedirect ? 1 : 0
+      } acc=${this.accessToken.length} tok=${token.length} id=${String(
+        data?.connectionId ?? '',
+      ).length} hub=${hubUrl || 'leer'} creds=${creds} cookie=[${cookieNamenListe}]`,
       true,
     );
     return { token, cookie, hubUrl, connectionId: String(data?.connectionId ?? '') };
+  }
+
+  /** Fehlversuche des Pollings – nur fuer die Diagnose gezaehlt. */
+  pollFailStreak = 0;
+
+  /**
+   * Bietet der Server Long-Polling ueberhaupt an? Solange negotiate nichts
+   * Verlaessliches liefert (Liste leer), bleibt Polling ein Ausweg. Nennt der
+   * Server aber ausschliesslich WebSockets, ist jede Polling-Anfrage sinnlos –
+   * genau das erzeugte 68 Fehlversuche mit HTTP 404 (Befund 29.11.2026).
+   */
+  private pollErlaubt(): boolean {
+    if (this.serverTransports.length === 0) return true;
+    return this.serverTransports.some((t) => /poll|sse|eventsource|server/i.test(t));
   }
 
   /** Beendet eine laufende Polling-Schleife, falls vorhanden. */
@@ -950,11 +1004,22 @@ export class LiveTimingClient {
   diag(note: string, force = false): void {
     if (!this.diagEnabled) return;
     const now = Date.now();
-    if (!force && now - this.diagLast < 10000) return;
+    // Budget pro Minute statt harter Drossel: WICHTIGE Meldungen (force) gingen
+    // zwar immer durch, aber die 10-s-Drossel setzte diagLast auch fuer sie und
+    // schluckte damit die schnellen WebSocket-Versuche. Jetzt zaehlt ein
+    // Minutenbudget, und jede Note bekommt ihre laufende Nummer.
+    if (now - this.diagFenster >= 60000) {
+      this.diagFenster = now;
+      this.diagBudget = DIAG_BUDGET;
+    }
+    if (!force && now - this.diagLast < 1500) return;
+    if (this.diagBudget <= 0) return;
+    this.diagBudget -= 1;
     this.diagLast = now;
+    this.diagSeq += 1;
     const payload = {
       key: DIAG_KEY,
-      note: note.slice(0, 120),
+      note: ('#' + this.diagSeq + ' ' + note).slice(0, DIAG_NOTE_MAX),
       t: new Date().toISOString(),
       upd: this.diagUpdateId,
       status: this.status,
@@ -1242,16 +1307,36 @@ export class LiveTimingClient {
       const variante = suffix;
       const open = async () => {
         try {
-          // WebSocket in diesem Zyklus mehrfach gescheitert? Dann spricht der
-          // Klient SignalR über HTTP (Long-Polling) – dieselbe Strecke wie
-          // negotiate, die laut Diagnose auch dann trägt, wenn das Upgrade stirbt.
+          // WebSocket in diesem Zyklus mehrfach gescheitert? Dann versucht die
+          // App SignalR ueber HTTP (Long-Polling) – ABER nur, wenn der Server
+          // das laut negotiate auch anbietet, und NUR als Ausweg: Danach
+          // wird wsFailStreak zurueckgesetzt, damit das WebSocket wieder an die
+          // Reihe kommt. Vorher blieb der Zaehler fuer immer >= 8 und die App
+          // hing bis zum Prozessende in der Polling-Schleife (attempts=68, 404).
           if (this.wsFailStreak >= WS_QUICK_TRIES) {
-            const ok = await this.pollTransport(gen);
-            return settle(() => resolve(ok));
+            if (this.pollErlaubt()) {
+              const ok = await this.pollTransport(gen);
+              if (!ok) this.pollFailStreak += 1;
+              this.wsFailStreak = 0; // WebSocket bekommt eine neue Chance
+              this.diag(
+                `poll-ausweg: ok=${ok ? 1 : 0} fails=${this.pollFailStreak} – websocket wird wieder probiert`,
+                true,
+              );
+              return settle(() => resolve(ok));
+            }
+            // Kein Polling im Angebot: Zaehler zurueck, sofort neu aushandeln.
+            this.wsFailStreak = 0;
+            this.diag(
+              `poll-uebersprungen: transports=[${this.serverTransports.join('|')}] bietet kein Polling`,
+              true,
+            );
           }
           const { token, cookie } = await this.negotiate();
           if (this.stopRequested) return settle(() => resolve(false));
-          const url = `${WS_URL}${suffix}${encodeURIComponent(token)}`;
+          // SignalR-Regel: liefert negotiate ein accessToken, muss es beim
+          // WebSocket als access_token mit – sonst gilt der Upgrade als anonym.
+          let url = WS_URL + suffix + encodeURIComponent(token);
+          if (this.accessToken) url += '&access_token=' + encodeURIComponent(this.accessToken);
           // React Native erlaubt hier einen dritten Parameter mit Headern –
           // die Standard-Typdefinition kennt ihn nicht, deshalb der Cast.
           const NativeWebSocket = (this.wsCtor ?? WebSocket) as unknown as new (
@@ -1259,14 +1344,28 @@ export class LiveTimingClient {
             protocols?: string | string[] | null,
             options?: { headers?: Record<string, string> },
           ) => WebSocket;
-          const ws = new NativeWebSocket(url, undefined, {
-            headers: {
-              'User-Agent': USER_AGENT,
-              Origin: ORIGIN,
-              ...(cookie ? { Cookie: cookie } : {}),
-            },
-          });
+          // A/B (Kern 18): jeder zweite Versuch OHNE den Header-Parameter.
+          // iOS ueberschreibt 'User-Agent' und verwaltet 'Cookie' selbst – wenn
+          // der Upgrade mit gesetzten Headern scheitert, ohne sie aber traegt,
+          // zeigt das die Diagnose am Geraet statt einer Vermutung.
+          const mitHeadern = this.wsHeaderVersuch % 2 === 0;
+          this.wsHeaderVersuch += 1;
+          const ws = mitHeadern
+            ? new NativeWebSocket(url, undefined, {
+                headers: {
+                  'User-Agent': USER_AGENT,
+                  Origin: ORIGIN,
+                  ...(cookie ? { Cookie: cookie } : {}),
+                },
+              })
+            : new NativeWebSocket(url);
           this.ws = ws;
+          this.diag(
+            `ws-auf: hdr=${mitHeadern ? 'ja' : 'nein'} variante=${variante || 'nackt'} tok=${
+              token.length
+            } acc=${this.accessToken.length} cookie=${cookie ? 1 : 0} url=${url.slice(0, 90)}`,
+            true,
+          );
 
           ws.onopen = () => {
             ws.send(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR);
@@ -1319,10 +1418,19 @@ export class LiveTimingClient {
           };
 
           ws.onerror = (event: any) => {
+            // Alles melden, was das Ereignis hergibt: React Native liefert hier
+            // oft nur einen leeren Text, dann zaehlt wenigstens der Zustand.
+            const teile: string[] = [];
+            for (const feld of ['message', 'type', 'code', 'reason', 'detail']) {
+              const wert = (event as any)?.[feld];
+              if (wert !== undefined && wert !== null && String(wert) !== '') {
+                teile.push(feld + '=' + String(wert).slice(0, 60));
+              }
+            }
             this.diag(
-              `ws-ko: variante=${variante || ``} tok=${token.length} cookie=${cookie ? 1 : 0} ${String(
-                (event as any)?.message ?? '',
-              ).slice(0, 40)}`,
+              `ws-ko: variante=${variante || 'nackt'} hdr=${
+                this.wsHeaderVersuch % 2 === 0 ? 'nein' : 'ja'
+              } streak=${this.wsFailStreak + 1} ${teile.join(' ') || 'ereignis-leer'}`,
               true,
             );
             settle(() => {

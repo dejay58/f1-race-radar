@@ -1386,10 +1386,22 @@ asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async
     assert.ok(posts[0].url.includes('ntfy.sh'), 'Beacon muss den Pub/Sub-Empfaenger ansteuern');
     assert.ok(posts[1].url.includes('f1diag.php'), 'Beacon muss die Webspace-Station ansteuern');
     assert.strictEqual(posts[0].body.upd, '01a222e6', 'Update-Kennung muss mit');
-    assert.strictEqual(posts[0].body.note, 'erster Zustand');
+    // Kern 18: Jede Note bekommt ihre laufende Nummer, damit die Reihenfolge
+    // der Pakete am Geraet lesbar wird (vorher war die Drossel die Ursache,
+    // dass kein einziger WebSocket-Fehlversuch im Log auftauchte).
+    assert.strictEqual(posts[0].body.note, '#1 erster Zustand', 'laufende Nummer muss voranstehen');
     c.diag('Einzelmeldung', true); // force ignoriert die Drossel
     await sleep(20);
     assert.strictEqual(posts.length, 4, 'force muss sofort senden');
+    assert.strictEqual(posts[2].body.note, '#2 Einzelmeldung', 'Nummer muss weiterzaehlen');
+    // Schutz vor einem Beacon-Sturm: pro Minute gilt ein Budget, auch fuer force.
+    for (let i = 0; i < 60; i += 1) c.diag('Sturm ' + i, true);
+    await sleep(20);
+    const gesamt = posts.length;
+    assert.ok(
+      gesamt <= 4 + 38 * 2,
+      'Minutenbudget muss den Sturm begrenzen, gesehen ' + gesamt + ' Pakete',
+    );
   } finally {
     c.stop();
   }
