@@ -32,6 +32,13 @@ const POLL_GET_TIMEOUT_MS = 45000;
    (Referenz-Doku). Deshalb pro Runde mehrere Versuche mit JE FRISCHEM Token,
    bevor die reguläre Pause greift. */
 const WS_QUICK_TRIES = 8;
+/**
+ * Zweite Ausweichadresse: das Relay zum Windows-PC liefert `/api/live` im
+ * EIGENEN Format der App (connection/session/rows) – also ohne Übersetzer.
+ * Springt ein, wenn der Pitwall-Spiegel steht (toter Cloudflare-Tunnel);
+ * Befund vom 29.11.2026: `api/state` lieferte dort die HTML-Statusseite.
+ */
+export const FALLBACK_RELAY_URL = 'https://radarf1.dronepix.at/api/live';
 /** Empfangsstation für den Diagnose-Beacon (Webspace, Log per .htaccess web-dicht). */
 const DIAG_URL = 'https://radarf1.dronepix.at/f1diag.php';
 /** Zweiter, unabhängiger Empfänger (Pub/Sub, Hosting-Quirks egal). */
@@ -466,6 +473,10 @@ export class LiveTimingClient {
   transport: '' | 'ws' | 'poll' = '';
   /** Nur für Tests: alternativer WebSocket-Konstruktor (sonst der globale). */
   wsCtor: any = null;
+  /** Zweite Ausweichadresse (Relay zum Windows-PC). Leer = deaktiviert. */
+  fallbackUrl2: string | null = FALLBACK_RELAY_URL;
+  /** Nur für Tests: alternatives fetch für die Ausweichroute. */
+  backupFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
   /** Nur für Tests: alternatives fetch für das Polling (sonst requestWithTimeout). */
   pollFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
   /** Kennung des laufenden Funk-Updates (von der Oberfläche gesetzt), für den Beacon. */
@@ -1257,37 +1268,65 @@ export class LiveTimingClient {
    *  · Spiegel lebt, Daten zu alt/fremd     → Frischeprüfung (backupDecision)
    *  · Spiegel lebt, Daten brauchbar        → übernehmen
    */
-  private async pollBackup(): Promise<void> {
-    if (this.stopRequested || !this.fallbackUrl) return;
-    const warm = this.backupMode === 'warm';
-    let res: any;
+  /** Kurzer, lesbarer Name einer Ausweichadresse für die Diagnose. */
+  private kurzName(url: string): string {
+    if (url.includes('/F1Pitwall')) return 'Pitwall-Spiegel';
+    if (url.includes('radarf1.dronepix.at')) return 'PC-Relay';
     try {
-      res = await requestWithTimeout(
-        this.fallbackUrl,
-        {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)',
-          },
-        },
-        warm ? 8000 : 12000,
-      );
-    } catch (e: any) {
-      this.noteBackupFailure(`Spiegel nicht erreichbar (${String(e?.message ?? e).slice(0, 40)})`);
-      return;
-    }
-    if (!res.ok) {
-      this.noteBackupFailure(`Spiegel antwortet mit HTTP ${res.status}`);
-      return;
-    }
-    let snap: any;
-    try {
-      snap = await res.json();
+      return new URL(url).host;
     } catch {
-      // Der Webspace liefert eine HTML-Statusseite, wenn der Tunnel zum
-      // Heimserver steht – das ist eine klare Ansage, kein JSON-Fehler.
-      this.noteBackupFailure('Spiegel offline (Pitwall am Heimserver läuft nicht)');
+      return 'Spiegel';
+    }
+  }
+
+  private async pollBackup(): Promise<void> {
+    // Kandidaten der Reihe nach: zuerst der eingestellte Spiegel (reichere
+    // Daten: beste Runde, Reifen), dann das Relay zum Windows-PC. Der erste,
+    // der brauchbares JSON liefert, gewinnt.
+    const kandidaten = [this.fallbackUrl, this.fallbackUrl2].filter(
+      (u): u is string => typeof u === 'string' && u.trim() !== '',
+    );
+    if (this.stopRequested || kandidaten.length === 0) return;
+    const warm = this.backupMode === 'warm';
+    const kopfzeilen = {
+      Accept: 'application/json',
+      'User-Agent': 'F1 Race Radar/1.0 (iOS; CFNetwork; Darwin)',
+    };
+    let snap: any = null;
+    let benutzt = '';
+    const fehler: string[] = [];
+    for (const url of kandidaten) {
+      let res: any;
+      try {
+        res = this.backupFetch
+          ? await this.backupFetch(url, { headers: kopfzeilen }, warm ? 8000 : 12000)
+          : await requestWithTimeout(url, { headers: kopfzeilen }, warm ? 8000 : 12000);
+      } catch (e: any) {
+        fehler.push(`${this.kurzName(url)} nicht erreichbar (${String(e?.message ?? e).slice(0, 40)})`);
+        continue;
+      }
+      if (!res.ok) {
+        fehler.push(`${this.kurzName(url)} antwortet mit HTTP ${res.status}`);
+        continue;
+      }
+      try {
+        snap = await res.json();
+      } catch {
+        // Der Webspace liefert eine HTML-Statusseite, wenn der Tunnel zum
+        // Heimserver steht – das ist eine klare Ansage, kein JSON-Fehler.
+        fehler.push(`${this.kurzName(url)} offline (liefert HTML statt JSON)`);
+        continue;
+      }
+      benutzt = url;
+      break;
+    }
+    if (!snap || !benutzt) {
+      this.noteBackupFailure(fehler[0] ?? 'Spiegel offline');
+      this.diag(`backup-ko: ${fehler.join(' · ').slice(0, 90)}`, true);
       return;
+    }
+    if (benutzt !== this.fallbackUrl) {
+      this.diag(`backup-ueber: ${this.kurzName(benutzt)}`, true);
     }
     this.backupFailures = 0;
     this.mirrorDown = false;

@@ -1870,3 +1870,61 @@ test('Direkte Feed-Daten haben Vorrang vor dem Pitwall-Spiegel', () => {
   assert.strictEqual(s.rows.length, 1);
   assert.strictEqual(s.rows[0].number, '44', 'die Tabelle zeigt den Direktfeed, nicht den Spiegel');
 });
+
+asyncTest('Ausweichroute: steht der Pitwall-Spiegel, springt das PC-Relay ein', async () => {
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = 'https://ki.dronepix.at/F1Pitwall/api/state';
+  c.fallbackUrl2 = 'https://radarf1.dronepix.at/api/live';
+  // pollBackup arbeitet nur im laufenden Betrieb (stopRequested = false)
+  c.stopRequested = false;
+  c.backupMode = 'primary';
+  const gesehen = [];
+  c.backupFetch = async (url) => {
+    gesehen.push(url);
+    if (url.includes('/F1Pitwall')) {
+      // Befund vom 29.11.2026: toter Tunnel -> der Webspace liefert HTML
+      return { ok: true, status: 200, json: async () => { throw new Error('kein JSON'); } };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        connection: { status: 'live', detail: ' Relay' },
+        session: { country: 'Qatar' },
+        rows: [
+          { position: 1, number: '63', code: 'RUS', name: 'George Russell', team: 'Mercedes' },
+          { position: 2, number: '12', code: 'ANT', name: 'Kimi Antonelli', team: 'Mercedes' },
+        ],
+        race_control: [],
+      }),
+    };
+  };
+  c.applyServerSnapshot = c.applyServerSnapshot.bind(c);
+  await c.pollBackup();
+  assert.deepStrictEqual(
+    gesehen,
+    ['https://ki.dronepix.at/F1Pitwall/api/state', 'https://radarf1.dronepix.at/api/live'],
+    'beide Kandidaten der Reihe nach',
+  );
+  assert.ok(c.serverSnapshot, 'der Relay-Stand muss übernommen werden');
+  assert.strictEqual(c.backupFailures, 0, 'ein funktionierender Kandidat ist kein Fehlschlag');
+  const s = c.snapshot();
+  assert.strictEqual(s.rows.length, 2, 'Tabelle aus dem Relay');
+  assert.strictEqual(s.rows[0].code, 'RUS');
+  c.stop();
+});
+
+asyncTest('Ausweichroute: liefern beide nicht, zählt das als Fehlschlag', async () => {
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = 'https://ki.dronepix.at/F1Pitwall/api/state';
+  c.fallbackUrl2 = 'https://radarf1.dronepix.at/api/live';
+  c.stopRequested = false;
+  c.backupMode = 'primary';
+  c.backupFetch = async () => ({ ok: false, status: 502 });
+  await c.pollBackup();
+  await c.pollBackup();
+  assert.strictEqual(c.backupFailures, 2);
+  assert.strictEqual(c.mirrorDown, true, 'ab zwei Fehlschlägen gilt der Spiegel als tot');
+  assert.strictEqual(c.serverSnapshot, null);
+  c.stop();
+});
