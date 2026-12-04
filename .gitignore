@@ -44,3 +44,15 @@ yarn-error.*
 # bleiben bewusst nur lokal auf der Platte – EAS braucht sie, das Repo nicht.
 credentials.json
 credentials/
+
+# --- Zugangsdaten und Archiv: bleiben bewusst außerhalb des Repos ---
+# (04.12.2026, Vorbereitung auf das öffentliche Repo)
+.env
+.env.*
+credentials/
+credentials.json
+*.bundle
+archiv/
+F1-RADAR-PROJEKTDATEN.md
+*.mobileprovision
+diag-log*.json
