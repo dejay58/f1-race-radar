@@ -2124,6 +2124,44 @@ asyncTest('SSE-Kopfzeilen-Matrix: HTTP 401 scheitert sofort und dreht die Stufen
   }
 });
 
+asyncTest('SSE-Ablehnung: der Antworttext kommt in EINER Diagnosezeile an', async () => {
+  // U27 – eigener Fehler U26: Bei status >= 400 wurde der Strom schon bei
+  // readyState 2 abgebrochen, `onload` lief nie, und der Antworttext der 401
+  // fehlte im Ring (bei allen 40 Einträgen von 01a24168). Damit blieb die
+  // entscheidende Frage offen: WER lehnt ab – Lastverteiler oder Hub?
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.sseHandshakeMs = 5000;
+  c.negotiate = async () => ({ token: 'T', cookie: 'AWSALB=x', hubUrl: '', connectionId: '' });
+  c.sseSend = async () => ({ ok: true, status: 202, headers: { get: () => null, forEach: () => {} }, json: async () => ({}), text: async () => '' });
+  const notizen = [];
+  c.diag = (n) => { notizen.push(String(n)); };
+  c.sseOeffner = (url, headers, h) => {
+    setTimeout(() => {
+      h.onOffen('status=401 kopf=[Accept,Cookie] abgelehnt=[]');
+      h.onEnde('load status=401 antwort=[Zutritt verweigert] akopf=[www-authenticate,content-length]');
+    }, 1);
+    return { schliessen: () => {} };
+  };
+  try {
+    void c.start('test');
+    const bis = Date.now() + 4000;
+    while (Date.now() < bis && !notizen.some((n) => n.includes('antwort='))) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    const zeile = notizen.find((n) => n.includes('antwort=')) || '';
+    assert.ok(zeile.startsWith('sse-status-ko:'), 'der Befund gehört in die Statuszeile: ' + zeile);
+    assert.ok(zeile.includes('http=401'), 'Status muss drinstehen: ' + zeile);
+    assert.ok(zeile.includes('antwort=[Zutritt verweigert]'), 'Antworttext muss drinstehen: ' + zeile);
+    assert.ok(zeile.includes('akopf=[www-authenticate,content-length]'), 'Antwortkopfzeilen-Namen: ' + zeile);
+    assert.ok(zeile.includes('kopf=cookie'), 'die Kopfzeilen-Stufe gehört dazu: ' + zeile);
+    // Der Handshake darf bei einer Ablehnung nie gesendet werden.
+    assert.ok(!notizen.some((n) => n.includes('sse-handshake-')), 'kein Handshake bei 401: ' + notizen.join(' | '));
+  } finally {
+    c.stop('test');
+  }
+});
 asyncTest('SSE-Matrix dreht durch alle sieben Stufen, ohne zu warten', async () => {
   const c = new lt.LiveTimingClient();
   c.stopRequested = false;
