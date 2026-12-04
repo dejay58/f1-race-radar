@@ -693,7 +693,31 @@ export type SseOeffner = (
  * wuerde.
  */
 export const xhrStream: SseOeffner = (url, headers, h) => {
-  const xhr = new XMLHttpRequest();
+    const xhr = new XMLHttpRequest();
+  // U27: Bei einer Ablehnung ist der ANTWORTTEXT der einzige Hinweis darauf,
+  // WER ablehnt (Lastverteiler, SignalR-Hub, Zugangskontrolle) und WARUM.
+  // Kopfzeilen werden nur als NAMEN gemeldet, nie als Werte.
+  const antwortKopf = () => {
+    try {
+      return String(xhr.getAllResponseHeaders() ?? '')
+        .split('\n')
+        .map((z) => z.split(':')[0].trim().toLowerCase())
+        .filter(Boolean)
+        .slice(0, 10)
+        .join(',');
+    } catch {
+      return '?';
+    }
+  };
+  const antwortText = () => {
+    try {
+      return String(xhr.responseText ?? '').replace(/\s+/g, ' ').trim().slice(0, 150);
+    } catch {
+      return '';
+    }
+  };
+  // beendet die Nachschau bei einer Ablehnung genau einmal
+  let erledigt = false;
   // Welche Kopfzeilen iOS annimmt, ist Teil des Befunds: `Cookie` und
   // `User-Agent` verwaltet das System selbst. Gemeldet werden nur NAMEN.
   const angenommen: string[] = [];
@@ -721,39 +745,41 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
         h.onOffen(
           `status=${xhr.status} kopf=[${angenommen.join(',')}] abgelehnt=[${abgelehnt.join(',')}]`,
         );
+        // Eigener Fehler U26 (04.12.2026): Bei einer Ablehnung wurde der Strom
+        // HIER sofort abgebrochen – `onload` lief nie, und der Antworttext der
+        // 401 blieb unsichtbar. Dabei ist genau er der Hinweis darauf, WER
+        // ablehnt. Also: kurz warten, dann EINMAL alles melden und abbrechen.
+        if (xhr.status >= 400 && !erledigt) {
+          erledigt = true;
+          setTimeout(() => {
+            h.onEnde(
+              `load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}]`,
+            );
+            try { xhr.abort(); } catch { /* ignorieren */ }
+          }, 400);
+        }
       }
     };
     xhr.onprogress = () => h.onDaten(String(xhr.responseText ?? ''));
-    // U26: Bei einer Ablehnung ist der ANTWORTTEXT der einzige Hinweis darauf,
-    // WER ablehnt (Lastverteiler, SignalR-Hub, Zugangskontrolle) und WARUM.
-    // Vorher stand dort nur `load status=401` – ohne Text war jede Deutung
-    // geraten. Kopfzeilen werden nur als NAMEN gemeldet, nie als Werte.
-    const antwortKopf = () => {
-      try {
-        return String(xhr.getAllResponseHeaders() ?? '')
-          .split('\n')
-          .map((z) => z.split(':')[0].trim().toLowerCase())
-          .filter(Boolean)
-          .slice(0, 10)
-          .join(',');
-      } catch {
-        return '?';
-      }
-    };
-    const antwortText = () => {
-      try {
-        return String(xhr.responseText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      } catch {
-        return '';
-      }
-    };
-    xhr.onload = () => {
-      h.onDaten(String(xhr.responseText ?? ''));
-      h.onEnde(`load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}]`);
-    };
-    xhr.onerror = () =>
-      h.onFehler(`netzfehler status=${xhr.status} akopf=[${antwortKopf()}]`);
-    xhr.ontimeout = () => h.onFehler('zeitueberschreitung');
+      xhr.onload = () => {
+        if (erledigt) return;
+        erledigt = true;
+        h.onDaten(String(xhr.responseText ?? ''));
+        h.onEnde(`load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}]`);
+      };
+      xhr.onerror = () => {
+        // U27: Nach dem absichtlichen Abbruch einer Ablehnung feuert `onerror`.
+        // Ohne diese Sperre überschreibt 'netzfehler status=401' den echten
+        // Befund – und der Antworttext wäre wieder verloren.
+        if (erledigt) return;
+        erledigt = true;
+        h.onFehler(`netzfehler status=${xhr.status} akopf=[${antwortKopf()}]`);
+      };
+      xhr.ontimeout = () => {
+        if (erledigt) return;
+        erledigt = true;
+        h.onFehler('zeitueberschreitung');
+      };
     xhr.send();
   } catch (e: any) {
     h.onFehler(`open-ko: ${String(e?.message ?? e).slice(0, 60)}`);
@@ -1491,11 +1517,11 @@ export class LiveTimingClient {
             const status = m ? Number(m[1]) : 0;
             this.diag(`sse-offen: ${auskunft || 'Antwort kommt'}`, true);
             if (status >= 400) {
-              // Sofort aufgeben und die nächste Kopfzeilen-Stufe probieren:
-              // Warten auf den Wächter würde 15 s pro Variante kosten und das
-              // Live-Fenster verschenken.
-              this.diag(`sse-status-ko: HTTP ${status} kopf=${stufe.name} – Handshake uebersprungen`, true);
-              scheitern(`SSE: HTTP ${status} (kopf=${stufe.name})`);
+              // U27: Hier NICHT scheitern. Der Handshake wird übersprungen, und
+              // `onEnde` meldet ~400 ms später Status, ANTWORTTEXT und die Namen
+              // der Antwortkopfzeilen in einer Zeile. In U26 wurde an dieser
+              // Stelle abgebrochen – deshalb kam der Antworttext nie an, und die
+              // Frage, wer da ablehnt, blieb unbeantwortet.
               return;
             }
             void post(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR, 'handshake');
@@ -1510,8 +1536,21 @@ export class LiveTimingClient {
             else { this.diag(`sse-ko: ${info}`, true); scheitern(`SSE: ${info}`); }
           },
           onEnde: (info) => {
-            if (handshake) this.sseVerloren(info);
-            else { this.diag(`sse-zu: ${info}`, true); scheitern(`SSE: ${info}`); }
+              if (handshake) { this.sseVerloren(info); return; }
+              const auskunft = String(info ?? '');
+              const m2 = /status=(\d+)/.exec(auskunft);
+              const status = m2 ? Number(m2[1]) : 0;
+              const antwort = /antwort=\[([^\]]*)\]/.exec(auskunft)?.[1] ?? '';
+              const akopf = /akopf=\[([^\]]*)\]/.exec(auskunft)?.[1] ?? '';
+              // EINE Zeile für den ganzen Befund: Stufe, Status, Antworttext und die
+              // Namen der Antwortkopfzeilen. WER ablehnt (Lastverteiler oder Hub),
+              // steht im Antworttext. Drei getrennte Zeilen fielen dem Minutenbudget
+              // von 40 Paketen zum Opfer.
+              this.diag(
+              `sse-status-ko: kopf=${stufe.name} http=${status} antwort=[${antwort.slice(0, 90)}] akopf=[${akopf}]`,
+              true,
+              );
+              scheitern(`SSE: HTTP ${status} (kopf=${stufe.name})`);
           },
         });
         // Der Oeffner darf synchron scheitern (z. B. kein XMLHttpRequest unter
