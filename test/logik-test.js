@@ -338,35 +338,59 @@ await asyncTest('Rollen: Live / Vorbericht / Analyse / Wiederholung werden unter
   console.log(`      (live: ${roles.filter((r) => r === 'live').length}, Vorbericht: ${roles.filter((r) => r === 'preshow').length}, Analyse: ${roles.filter((r) => r === 'analyse').length}, Wiederholung: ${roles.filter((r) => r === 'replay').length})`);
 });
 
-await asyncTest('Katar: Das Rennen wird ServusTV zugeordnet – nicht der ORF-Wiederholung', async () => {
+await asyncTest('Das nächste Rennen wird dem Live-Sender zugeordnet – nicht der Wiederholung', async () => {
   const payload = await cal.loadCalendar();
   const feed = global.__feed;
   assert.ok(feed && Array.isArray(feed.listings), 'Vorbedingung: EPG-Feed fehlt (Netzwerktest davor)');
-  const qatar = payload.weekends.find((w) => w.season === 2026 && w.raceName.includes('Qatar'));
-  assert.ok(qatar, 'Katar-Wochenende gefunden');
 
+  // ZEITBOMBEN-SCHUTZ (04.12.2026): Der EPG-Feed führt nur KOMMENDE Sendungen.
+  // Ein Test, der fest auf ein bestimmtes Rennen prüft, wird rot, sobald dieses
+  // gelaufen ist – genau das passierte mit Katar (Rennen war am 29.11.2026).
+  // Geprüft wird deshalb das jeweils nächste Rennen, das noch vor uns liegt.
+  const kandidaten = [];
+  for (const w of payload.weekends) {
+    for (const sitzung of w.sessions) {
+      if (sitzung.kind !== 'race') continue;
+      if (Number(sitzung.startUtc) < Date.now()) continue;
+      kandidaten.push({ wochenende: w, rennen: sitzung });
+    }
+  }
   const matches = tv.matchTvToCalendar(payload, feed);
-  const race = qatar.sessions.find((s) => s.kind === 'race');
-  const quali = qatar.sessions.find((s) => s.kind === 'qualifying');
-  assert.ok(matches[race.uid], 'Rennen hat einen TV-Treffer');
-  assert.strictEqual(matches[race.uid].broadcaster, 'ServusTV', `Live-Sender Rennen: ${matches[race.uid].broadcaster}`);
-  assert.strictEqual(matches[race.uid].liveStartUtc, race.startUtc, 'Sendezeit = Rennstart');
-  // Das Qualifying liegt am Renntag bereits in der Vergangenheit – der EPG-Feed
-  // führt nur kommende Sendungen, dann darf der Treffer fehlen, ohne dass der
-  // Test rot wird. Geprüft wird er, solange die Session noch vor uns liegt.
-  if (Date.now() < Number(quali.startUtc)) {
-    assert.ok(matches[quali.uid], 'Qualifying hat einen TV-Treffer');
-    assert.strictEqual(matches[quali.uid].broadcaster, 'ServusTV', 'Live-Sender Qualifying');
-  } else {
-    console.log('      (Qualifying bereits gelaufen – nur das Rennen wird geprüft)');
+  const kandidat = kandidaten.find((k) => matches[k.rennen.uid]);
+  if (!kandidat) {
+    console.log('      (kein kommendes Rennen mit TV-Treffer im Feed – Prüfung übersprungen)');
+    return;
+  }
+  const { wochenende, rennen } = kandidat;
+  const treffer = matches[rennen.uid];
+  // 'ORF 1' kommt aus dem Programm-Feed mit Leerzeichen, 'ORF1' aus dem Kalender.
+  assert.ok(/^(ServusTV|ORF ?1)$/.test(treffer.broadcaster), 'Live-Sender: ' + treffer.broadcaster);
+  // Nicht auf exakte Gleichheit prüfen: ServusTV steigt zum Rennstart ein,
+  // ORF 1 beginnt die Übertragung früher. Aussagekräftig ist, dass die
+  // Live-Sendezeit plausibel zum Rennstart liegt.
+  const abstandMin = (Number(treffer.liveStartUtc) - Number(rennen.startUtc)) / 60000;
+  assert.ok(
+    abstandMin >= -75 && abstandMin <= 20,
+    'Live-Sendezeit muss plausibel zum Rennstart liegen, Abstand ' + Math.round(abstandMin) + ' min',
+  );
+
+  // Kern der Prüfung: Eine Wiederholung desselben Rennens darf nie als
+  // Live-Übertragung durchgehen.
+  const wiederholung = feed.listings.find((l) => /Das ganze Rennen|Wiederholung/i.test(String(l.subtitle || '')));
+  if (wiederholung) {
+    assert.strictEqual(
+      tv.classifyRole(`${wiederholung.title} ${wiederholung.subtitle}`),
+      'replay',
+      'Wiederholung muss als Wiederholung gelten',
+    );
   }
 
   const confirmed = tv.applyTvToCalendar(payload, feed);
-  assert.ok(confirmed >= 2, `bestätigte Sessions: ${confirmed}`);
-  assert.strictEqual(race.broadcaster, 'ServusTV');
-  assert.strictEqual(race.broadcasterConfirmed, true);
-  assert.strictEqual(qatar.broadcaster, 'ServusTV', 'Wochenende übernimmt den Live-Sender des Rennens');
-  console.log(`      (${confirmed} Sessions bestätigt · Vorbericht ab ${time.fmtTime(matches[race.uid].broadcastStartUtc)} Uhr)`);
+  assert.ok(confirmed >= 1, `bestätigte Sessions: ${confirmed}`);
+  assert.strictEqual(rennen.broadcaster, treffer.broadcaster);
+  assert.strictEqual(rennen.broadcasterConfirmed, true);
+  assert.strictEqual(wochenende.broadcaster, treffer.broadcaster, 'Wochenende übernimmt den Live-Sender des Rennens');
+  console.log(`      (${wochenende.raceName}: ${treffer.broadcaster} · ${confirmed} Sessions bestätigt · Vorbericht ab ${time.fmtTime(treffer.broadcastStartUtc)} Uhr)`);
 });
 
 await asyncTest('kalender.php liefert denselben Kalender wie die API direkt', async () => {
@@ -1388,9 +1412,15 @@ asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async
     c.diag('erster Zustand');
     c.diag('zweiter Zustand'); // innerhalb von 10 s: muss gedrosselt werden
     await sleep(30);
-    assert.strictEqual(posts.length, 2, `Drossel: ein Ereignis = zwei Empfaenger, gesehen ${posts.length}`);
-    assert.ok(posts[0].url.includes('ntfy.sh'), 'Beacon muss den Pub/Sub-Empfaenger ansteuern');
-    assert.ok(posts[1].url.includes('f1diag.php'), 'Beacon muss die Webspace-Station ansteuern');
+    // Seit dem 04.12.2026 gibt es nur noch EINEN Empfänger: Der offene
+    // Pub/Sub-Kanal (ntfy.sh) ist abgeschaltet, weil das Repo öffentlich ist –
+    // wer den Kanalnamen kennt, kann ihn mitlesen und beliebig fluten.
+    assert.strictEqual(posts.length, 1, `Drossel: ein Ereignis = ein Empfaenger, gesehen ${posts.length}`);
+    assert.ok(posts[0].url.includes('f1diag.php'), 'Beacon muss die Webspace-Station ansteuern');
+    assert.ok(
+      !posts.some((p) => p.url.includes('ntfy.sh')),
+      'der offene Pub/Sub-Kanal darf nicht mehr angesteuert werden',
+    );
     assert.strictEqual(posts[0].body.upd, '01a222e6', 'Update-Kennung muss mit');
     // Kern 18: Jede Note bekommt ihre laufende Nummer, damit die Reihenfolge
     // der Pakete am Geraet lesbar wird (vorher war die Drossel die Ursache,
@@ -1398,14 +1428,14 @@ asyncTest('Diagnose-Beacon: sendet gedrosselt Zustand und Update-Kennung', async
     assert.strictEqual(posts[0].body.note, '#1 erster Zustand', 'laufende Nummer muss voranstehen');
     c.diag('Einzelmeldung', true); // force ignoriert die Drossel
     await sleep(20);
-    assert.strictEqual(posts.length, 4, 'force muss sofort senden');
-    assert.strictEqual(posts[2].body.note, '#2 Einzelmeldung', 'Nummer muss weiterzaehlen');
+    assert.strictEqual(posts.length, 2, 'force muss sofort senden');
+    assert.strictEqual(posts[1].body.note, '#2 Einzelmeldung', 'Nummer muss weiterzaehlen');
     // Schutz vor einem Beacon-Sturm: pro Minute gilt ein Budget, auch fuer force.
     for (let i = 0; i < 60; i += 1) c.diag('Sturm ' + i, true);
     await sleep(20);
     const gesamt = posts.length;
     assert.ok(
-      gesamt <= 4 + 38 * 2,
+      gesamt <= 2 + 38,
       'Minutenbudget muss den Sturm begrenzen, gesehen ' + gesamt + ' Pakete',
     );
   } finally {

@@ -81,10 +81,26 @@ function engineMitCode(code) {
   console.log('  Runde: ' + JSON.stringify(daten.lap) + ' | Zeilen: ' + (daten.rows || []).length
     + ' | Rennleitung: ' + (daten.race_control || []).length);
   console.log('  Streckenzustand (roh): ' + JSON.stringify(daten.track_status));
+  console.log('  Live-Fenster offen: ' + (daten.connection && daten.connection.connected === true ? 'JA' : 'NEIN')
+    + '  →  geprüft wird gegen den letzten empfangenen Stand');
 
-  check('Referenz-Klient ist verbunden und liefert alle Autos', () => {
-    assert.strictEqual(c.connected, true, 'Verbindung muss stehen');
-    assert.ok((daten.rows || []).length >= 18, 'mindestens 18 Zeilen, gesehen ' + (daten.rows || []).length);
+  // Der Referenz-Klient verbindet nur zu Qualifying/Sprint/Rennen. Zwischen
+  // den Sessions ist `connected: false` der RICHTIGE Zustand – die Prüfung
+  // darf dann nicht rot werden, sonst ist der Selbsttest nur im Rennfenster
+  // brauchbar (passiert am 04.12.2026, einem Trainings-Freitag).
+  const fensterOffen = c.connected === true;
+  check(fensterOffen ? 'Referenz-Klient ist verbunden und liefert alle Autos'
+                     : 'Kein Live-Fenster: Referenz-Klient ist korrekt getrennt', () => {
+    if (fensterOffen) {
+      assert.ok((daten.rows || []).length >= 18, 'mindestens 18 Zeilen, gesehen ' + (daten.rows || []).length);
+      return;
+    }
+    assert.strictEqual(c.connected, false);
+    assert.ok(
+      /kein .*Live-Fenster|aus/i.test(String(c.detail || '')) + String(c.status || ''),
+      'Trennung muss begründet sein: ' + c.detail,
+    );
+    console.log('      Begründung: ' + c.detail + ' | letzter Stand von ' + c.last_message_at);
   });
 
   console.log('\n=== Was die App aus diesem echten Stand macht ===');

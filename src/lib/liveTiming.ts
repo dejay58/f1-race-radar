@@ -88,8 +88,21 @@ export const FALLBACK_RELAY_URL = 'https://radarf1.dronepix.at/api/live';
 /** Empfangsstation für den Diagnose-Beacon (Webspace, Log per .htaccess web-dicht). */
 const DIAG_URL = 'https://radarf1.dronepix.at/f1diag.php';
 /** Zweiter, unabhängiger Empfänger (Pub/Sub, Hosting-Quirks egal). */
-const DIAG_NTFY = 'https://ntfy.sh/***Kanalname-entfernt***';
-const DIAG_KEY = '***alter-Diagnose-Schluessel***';
+/**
+ * Zweiter Empfaenger war ein offener Pub/Sub-Kanal (ntfy.sh). Seit das Repo
+ * oeffentlich ist, bleibt er ABGESCHALTET: Wer den Kanalnamen kennt, kann ihn
+ * mitlesen und beliebig fluten – und beides laesst sich dort nicht begrenzen.
+ * Der Ring auf dem eigenen Webspace ist mit Schluessel geschuetzt und seit
+ * dem 04.12.2026 mit einer Ratenbegrenzung versehen.
+ */
+const DIAG_NTFY = '';
+/**
+ * Schluessel fuer den Diagnose-Ring. Am 04.12.2026 erneuert, weil der alte
+ * Wert in der oeffentlich einsehbaren Git-Historie lag. Die Empfangsstation
+ * nimmt eine Uebergangszeit beide an, damit bereits installierte Fassungen
+ * nicht stumm werden.
+ */
+const DIAG_KEY = 'f1diag-4044f88e3022ba3a';
 const RECORD_SEPARATOR = '\u001e';
 /** Fassung des Verbindungskerns – steht in jedem Diagnosepaket. */
 const KERN_VERSION = 18;
@@ -1105,6 +1118,7 @@ export class LiveTimingClient {
       body: JSON.stringify(payload),
     };
     for (const ziel of [DIAG_NTFY, DIAG_URL]) {
+      if (!ziel) continue; // abgeschalteter Empfänger
       try {
         const p = send(ziel, init);
         if (p && typeof (p as any).catch === 'function') (p as any).catch(() => {});

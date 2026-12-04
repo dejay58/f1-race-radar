@@ -247,9 +247,11 @@ Was dabei passiert und was Sie beantworten:
 - **Signatur:** `eas.json` steht auf `credentialsSource: local`, d. h. der Build erwartet die Dateien
   `credentials.json`, `credentials/dist.p12` und `credentials/dist.mobileprovision`. Die sind
   **absichtlich nicht im Zip** (privater Schlüssel gehört nicht in ein öffentliches Archiv) –
-  sie kommen separat vom Betreiber (FTP-Ordner `/signatur`, Passwort `***Passwort-entfernt***`).
+  sie kommen separat vom Betreiber (FTP-Ordner `/signatur`; das Passwort steht in den
+  privaten Projektdaten und bewusst nicht in diesem Repo).
   ⚠ `credentialsSource: local` einfach zu entfernen ist **keine** gute Idee: EAS würde dann ein
-  neues Vertriebszertifikat anlegen, und im Team `***Team-Kennung-entfernt***` ist die Obergrenze (3) erreicht –
+  neues Vertriebszertifikat anlegen, und im Apple-Entwicklerkonto ist die Obergrenze von drei
+  Vertriebszertifikaten erreicht –
   ein viertes Zertifikat verdrängt ein bestehendes und macht andere Builds unsignierbar.
   Beide Apps (F1 Radar und electrified) teilen sich deshalb **ein** Zertifikat.
 - Der Bau läuft in der Expo-Cloud auf einem Apple-Rechner (ca. 20–40 Minuten).
