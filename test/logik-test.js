@@ -1230,6 +1230,7 @@ asyncTest('reconnectNow: sofort neu statt bis zu 15 s warten, ohne Doppelschleif
     close() {}
   }; // hängt wieder: kein onopen/onerror/onclose
   const c = new lt.LiveTimingClient();
+  c.sseErlaubt = false; // geprüft wird das Zählerverhalten der WebSocket-Schleife
   c.fallbackUrl = null;
   c.wsConnectTimeoutMs = 400;
   c.negotiate = async () => ({ token: 'TOK', cookie: '' });
@@ -1266,8 +1267,7 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
   // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
   // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
   // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
-  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
-  c.sseHandshakeMs = 60;
+  c.sseErlaubt = false; // hier ist der WebSocket-/Polling-Weg gemeint, nicht die SSE-Matrix
   c.negotiate = async () => ({ token: 'TOK', cookie: 'CK', hubUrl: '/signalrcore/?hub=Streaming' });
   c.wsCtor = class {
     constructor() {
@@ -1363,8 +1363,7 @@ asyncTest('Polling: stop() beendet die Route und setzt den Transport zurück', a
   // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
   // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
   // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
-  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
-  c.sseHandshakeMs = 60;
+  c.sseErlaubt = false; // hier ist der WebSocket-/Polling-Weg gemeint, nicht die SSE-Matrix
   c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
   c.wsCtor = class {
     constructor() {
@@ -1407,8 +1406,7 @@ asyncTest('WebSocket verbindet weiterhin: ein funktionierendes Upgrade wird nich
   // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
   // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
   // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
-  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
-  c.sseHandshakeMs = 60;
+  c.sseErlaubt = false; // hier ist der WebSocket-/Polling-Weg gemeint, nicht die SSE-Matrix
   c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
   let gets = 0;
   c.pollFetch = async () => {
@@ -1502,8 +1500,7 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
   // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
   // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
   // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
-  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
-  c.sseHandshakeMs = 60;
+  c.sseErlaubt = false; // hier ist der WebSocket-/Polling-Weg gemeint, nicht die SSE-Matrix
   c.negotiate = async () => {
     neg += 1;
     return { token: 'TOK', cookie: '', hubUrl: '', connectionId: 'CID' };
@@ -1561,8 +1558,7 @@ asyncTest('WS-Quick-Tries: nach Upgrade-Fehlschlägen sofort frische Tokens, kei
   // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
   // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
   // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
-  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
-  c.sseHandshakeMs = 60;
+  c.sseErlaubt = false; // hier ist der WebSocket-/Polling-Weg gemeint, nicht die SSE-Matrix
   c.negotiate = async () => {
     neg += 1;
     return { token: 'T' + neg, cookie: '', hubUrl: '' };
@@ -1615,6 +1611,7 @@ asyncTest('Wächter: ein hängender Verbindungsaufbau blockiert die Schleife nic
     close() {}
   }; // meldet sich nie: kein onopen, kein onerror, kein onclose
   const c = new lt.LiveTimingClient();
+  c.sseErlaubt = false; // geprüft wird der WebSocket-Wächter, nicht die SSE-Matrix
   c.fallbackUrl = null;
   c.wsConnectTimeoutMs = 600; // testbar ohne 15 s Wartezeit
   c.negotiate = async () => ({ token: 'TOK123', cookie: '' });
@@ -1956,21 +1953,26 @@ test('SSE-Adressen: /connect und /send mit transport= und kodiertem connectionTo
   assert.ok(lp.connect.includes('transport=LongPolling'), lp.connect);
 });
 
-test('Transport-Plan: SSE zuerst, tritt nach zwei Fehlschlägen zurück', () => {
+test('Transport-Plan: SSE zuerst, Matrix hintereinander, danach zurückgetreten', () => {
   assert.strictEqual(lt.transportPlan(1), 'sse');
   assert.strictEqual(lt.transportPlan(2), 'ws');
   assert.strictEqual(lt.transportPlan(3), 'ws');
   assert.strictEqual(lt.transportPlan(4), 'sse');
   assert.strictEqual(lt.transportPlan(7), 'sse');
   assert.strictEqual(lt.transportPlan(0), 'sse', 'auch bei Versuch 0 kein WebSocket');
-  // Nach zwei erfolglosen Runden gehört die Abfolge dem WebSocket, sonst
-  // bremsen die SSE-Wartezeiten die Polling-Auslösung (8 WS-Fehlschläge) aus.
-  assert.strictEqual(lt.transportPlan(4, 2), 'ws');
-  assert.strictEqual(lt.transportPlan(7, 3), 'ws');
-  // … aber SSE wird regelmäßig nachgeprüft, falls der Weg später doch trägt.
-  assert.strictEqual(lt.transportPlan(21, 5), 'sse');
-  assert.strictEqual(lt.transportPlan(41, 5), 'sse');
-  assert.strictEqual(lt.transportPlan(22, 5), 'ws');
+  // Mitten in der Matrix: hintereinander messen, nicht im Wechsel mit dem
+  // WebSocket. Sonst kostet jede Stufe einen vollen WS-Zyklus mit 10-s-Wächter
+  // und das Live-Fenster ist vorbei, bevor alle sechs Stufen dran waren
+  // (eigener Fehler am 04.12.2026: 1 von 6 Stufen in 9 s).
+  assert.strictEqual(lt.transportPlan(2, 1), 'sse');
+  assert.strictEqual(lt.transportPlan(3, 2), 'sse');
+  assert.strictEqual(lt.transportPlan(5, 5), 'sse');
+  // Nach sechs Fehlschlägen ist die Matrix durchgemessen: SSE tritt zurück,
+  // damit die Polling-Auslösung nicht verpasst wird; Nachprüfung alle 20.
+  assert.strictEqual(lt.transportPlan(4, 6), 'ws');
+  assert.strictEqual(lt.transportPlan(21, 6), 'sse');
+  assert.strictEqual(lt.transportPlan(41, 9), 'sse');
+  assert.strictEqual(lt.transportPlan(22, 6), 'ws');
 });
 
 asyncTest('SSE komplett: Handshake → Subscribe → rote Flagge kommt an', async () => {
@@ -2054,6 +2056,82 @@ asyncTest('SSE ohne Antwort: der Wächter meldet sich und die Schleife läuft we
     assert.strictEqual(c.connected, false);
     assert.ok(/keine Handshake-Antwort/.test(c.lastError), 'Fehlermeldung nennt die Ursache: ' + c.lastError);
     assert.strictEqual(oeffnungen, 1);
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('SSE-Kopfzeilen-Matrix: HTTP 401 scheitert sofort und dreht die Stufen weiter', async () => {
+  // Gerätebefund U24 (FP2 Abu Dhabi, 04.12.2026 14:19): GET /connect und
+  // POST /send antworten mit HTTP 401 – sofort, nicht als Zeitüberschreitung.
+  // U25 prüft deshalb sechs Kopfzeilen-Stufen der Reihe nach, vorneweg die mit
+  // Keks, weil der alte Polling-Weg MIT Keks bis zum Hub durchkam (404) und
+  // ohne Keks gar keine Antwort erhielt.
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.sseHandshakeMs = 5000; // darf nicht greifen: 401 muss VOR dem Wächter scheitern
+  const stufen = [];
+  const posts = [];
+  c.negotiate = async () => ({ token: 'TOK', cookie: 'AWSALB=abc; AWSALBCORS=def', hubUrl: '', connectionId: '' });
+  c.sseSend = async (url, init) => {
+    posts.push({ url: String(url), kopf: Object.keys((init && init.headers) || {}).sort().join(',') });
+    return { ok: true, status: 202, headers: { get: () => null, forEach: () => {} }, json: async () => ({}), text: async () => '' };
+  };
+  c.sseOeffner = (url, headers, h) => {
+    stufen.push(Object.keys(headers).sort().join(','));
+    setTimeout(() => {
+      h.onOffen('status=401 kopf=[Accept] abgelehnt=[Cookie]');
+      h.onEnde('load status=401');
+    }, 1);
+    return { schliessen: () => {} };
+  };
+  try {
+    const anfang = Date.now();
+    const ok = await c.sseTransport(c.generation);
+    const dauer = Date.now() - anfang;
+    assert.strictEqual(ok, false, 'HTTP 401 darf nicht als verbunden gelten');
+    assert.ok(dauer < 2000, `401 muss sofort scheitern, nicht erst beim Wächter: ${dauer} ms`);
+    assert.ok(/401/.test(c.lastError), 'der Fehler nennt den Status: ' + c.lastError);
+    assert.strictEqual(c.sseKopfName, 'cookie', 'die erste Stufe ist die mit Keks');
+    assert.deepStrictEqual(stufen, ['Cookie'], 'nur der Keks wird gesetzt: ' + JSON.stringify(stufen));
+
+    // Zweite Stufe: Keks + User-Agent
+    await c.sseTransport(c.generation);
+    assert.strictEqual(c.sseKopfName, 'agentcookie');
+    // Dritte Stufe: alles – und der Sendepfad bekommt dieselben Kopfzeilen
+    await c.sseTransport(c.generation);
+    assert.strictEqual(c.sseKopfName, 'alle');
+    assert.ok(posts.length === 0, 'bei HTTP 401 geht kein Handshake raus: ' + posts.length);
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('SSE-Matrix dreht durch alle sechs Stufen, ohne zu warten', async () => {
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.sseHandshakeMs = 5000;
+  c.negotiate = async () => ({ token: 'T', cookie: 'AWSALB=x', hubUrl: '', connectionId: '' });
+  c.sseSend = async () => ({ ok: true, status: 202, headers: { get: () => null, forEach: () => {} }, json: async () => ({}), text: async () => '' });
+  const namen = [];
+  c.sseOeffner = (url, headers, h) => {
+    namen.push(Object.keys(headers).sort().join('+') || 'keine');
+    setTimeout(() => { h.onOffen('status=401'); h.onEnde('load status=401'); }, 1);
+    return { schliessen: () => {} };
+  };
+  try {
+    const anfang = Date.now();
+    void c.start('test');
+    const bis = Date.now() + 9000;
+    while (Date.now() < bis && namen.length < 6) await new Promise((r) => setTimeout(r, 40));
+    const dauer = Date.now() - anfang;
+    assert.strictEqual(namen.length, 6, `alle sechs Stufen müssen drankommen: ${namen.join(' | ')}`);
+    assert.ok(dauer < 8000, `die Matrix darf nicht in Wartezeiten ersticken: ${dauer} ms`);
+    assert.deepStrictEqual(namen, ['Cookie', 'Cookie+User-Agent', 'Cookie+Origin+User-Agent', 'Origin+User-Agent', 'Origin', 'keine']);
+    assert.ok(c.sseFailStreak >= 6, `Fehlschläge zählen: ${c.sseFailStreak}`);
+    assert.strictEqual(lt.transportPlan(4, c.sseFailStreak), 'ws', 'nach der vollen Matrix tritt SSE zurück');
   } finally {
     c.stop();
   }

@@ -659,7 +659,8 @@ export function sseEreignisse(text: string, ab: number): { nachrichten: string[]
 }
 
 export type SseHandlers = {
-  onOffen: () => void;
+  /** `info` trägt den HTTP-Status und welche Kopfzeilen iOS angenommen hat. */
+  onOffen: (info?: string) => void;
   onDaten: (gesamterText: string) => void;
   onFehler: (info: string) => void;
   onEnde: (info: string) => void;
@@ -682,17 +683,29 @@ export type SseOeffner = (
  */
 export const xhrStream: SseOeffner = (url, headers, h) => {
   const xhr = new XMLHttpRequest();
+  // Welche Kopfzeilen iOS annimmt, ist Teil des Befunds: `Cookie` und
+  // `User-Agent` verwaltet das System selbst. Gemeldet werden nur NAMEN.
+  const angenommen: string[] = [];
+  const abgelehnt: string[] = [];
   try {
     xhr.open('GET', url, true);
     (xhr as any).withCredentials = true;
-    xhr.setRequestHeader('Accept', 'text/event-stream');
-    xhr.setRequestHeader('Cache-Control', 'no-cache');
+    try { xhr.setRequestHeader('Accept', 'text/event-stream'); angenommen.push('Accept'); }
+    catch { abgelehnt.push('Accept'); }
+    try { xhr.setRequestHeader('Cache-Control', 'no-cache'); angenommen.push('Cache-Control'); }
+    catch { abgelehnt.push('Cache-Control'); }
     for (const k of Object.keys(headers)) {
-      try { xhr.setRequestHeader(k, headers[k]); } catch { /* iOS ueberschreibt manche */ }
+      try { xhr.setRequestHeader(k, headers[k]); angenommen.push(k); }
+      catch { abgelehnt.push(k); }
     }
     xhr.onreadystatechange = () => {
-      // 2 = HEADERS_RECEIVED: die Antwort kommt, der Strom ist offen
-      if (xhr.readyState === 2) h.onOffen();
+      // 2 = HEADERS_RECEIVED: die Antwort kommt – inklusive Fehlerstatus.
+      // Ohne den Status bliebe ein 401 bis zum Wächter unerkannt (15 s).
+      if (xhr.readyState === 2) {
+        h.onOffen(
+          `status=${xhr.status} kopf=[${angenommen.join(',')}] abgelehnt=[${abgelehnt.join(',')}]`,
+        );
+      }
     };
     xhr.onprogress = () => h.onDaten(String(xhr.responseText ?? ''));
     xhr.onload = () => {
@@ -713,18 +726,52 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
  * danach jeden dritten – der WebSocket-Weg ist auf iOS gemessen chancenlos
  * (W1/W2), soll aber als Vergleich weiterhin meldbar bleiben.
  */
-/** So viele SSE-Fehlschläge in Folge, bis der Weg zurücktritt. */
-const SSE_MAX_RUNDEN = 2;
+/**
+ * Kopfzeilen-Matrix für den SSE-Strom (04.12.2026, U25).
+ *
+ * Gerätebefund U24, FP2 Abu Dhabi 14:19 Wiener Zeit:
+ *   sse-auf: hub=/signalrcore tok=22 pfad=/connect?transport=ServerSentEvents
+ *   sse-offen: Antwort kommt, Handshake wird gesendet
+ *   sse-zu: load status=401        ← GET /connect
+ *   sse-handshake-ko: HTTP 401     ← POST /send
+ * 401 kommt SOFORT, nicht als Zeitüberschreitung – die Anfrage erreicht also
+ * eine entscheidende Stelle, die sie ablehnt. Zum Vergleich: Das alte Polling
+ * MIT manuell gesetztem Keks bekam 404 „No Connection with that ID" (Anfrage
+ * kam bis zum Hub), das WebSocket MIT Keks einen sofortigen Abbruch und OHNE
+ * Keks gar keine Antwort. Verdacht: ohne Keks lehnt die Randstufe ab (401),
+ * mit Keks kennt der Hub die Verbindung nicht (404) – also wird hier geprüft,
+ * ob XMLHttpRequest den Keks überhaupt mitschicken darf.
+ *
+ * `cookie` steht zuerst, weil es die wahrscheinlichste Ursache trifft.
+ */
+const SSE_KOPF_STUFEN = [
+  { name: 'cookie', felder: ['Cookie'] },
+  { name: 'agentcookie', felder: ['User-Agent', 'Cookie'] },
+  { name: 'alle', felder: ['User-Agent', 'Origin', 'Cookie'] },
+  { name: 'agentorigin', felder: ['User-Agent', 'Origin'] },
+  { name: 'origin', felder: ['Origin'] },
+  { name: 'keine', felder: [] },
+] as const;
+
+/**
+ * So viele SSE-Fehlschläge in Folge, bis der Weg zurücktritt. Entspricht der
+ * Länge der Matrix: erst soll jede Stufe einmal gemessen sein, bevor SSE
+ * hinter das WebSocket zurücktritt (sonst blieben die Stufen ungetestet).
+ */
+const SSE_MAX_RUNDEN = SSE_KOPF_STUFEN.length;
 
 export function transportPlan(attempt: number, sseFailStreak = 0): 'sse' | 'ws' {
   const n = attempt > 0 ? attempt : 1;
-  // Zwei erfolglose Runden sind genug Beleg – danach gehört die Abfolge dem
-  // WebSocket, damit SSE die Polling-Auslösung (8 WS-Fehlschläge) nicht
-  // ausbremst. Grund: jeder SSE-Fehlschlag kostet eine volle Wartezeit, während
-  // WebSocket-Fehlschläge als Schnellversuche ohne Pause weiterlaufen.
-  // Alle 20 Versuche wird SSE trotzdem einmal nachgeprüft (im Betrieb etwa
-  // alle paar Minuten), falls der Weg später doch trägt.
+  // MITTEN in der Matrix: hintereinander messen, nicht im Wechsel mit dem
+  // WebSocket. Sonst kostet jede Stufe einen vollen WebSocket-Zyklus inklusive
+  // 10-s-Wächter, und das Live-Fenster ist vorbei, bevor alle sechs Stufen
+  // dran waren (eigener Fehler am 04.12.2026: 1 von 6 Stufen in 9 s).
+  if (sseFailStreak > 0 && sseFailStreak < SSE_MAX_RUNDEN) return 'sse';
+  // Matrix durchgemessen: SSE tritt zurück, damit die Polling-Auslösung
+  // (8 WebSocket-Fehlschläge) nicht verpasst wird. Alle 20 Versuche wird SSE
+  // einmal nachgeprüft, falls der Weg später doch trägt.
   if (sseFailStreak >= SSE_MAX_RUNDEN) return n % 20 === 1 ? 'sse' : 'ws';
+  // Frischer Start: SSE bekommt Versuch 1 und danach jeden dritten.
   return n % 3 === 1 ? 'sse' : 'ws';
 }
 
@@ -814,6 +861,16 @@ export class LiveTimingClient {
   sseOeffner: SseOeffner | null = null;
   /** SSE-Fehlschläge in Folge – ab SSE_MAX_RUNDEN tritt der Weg zurück. */
   sseFailStreak = 0;
+  /** Laufende Nummer der Kopfzeilen-Stufe (Matrix) und ihr Name für die Diagnose. */
+  sseVersuch = 0;
+  sseKopfName = '';
+  /**
+   * Schnelldurchlauf der Matrix: eine Stufe pro Versuch ohne Wartezeit, bis
+   * jede Stufe einmal gemessen ist. Ohne ihn kostete jede Stufe die volle
+   * Verbindungsverzögerung (bis 15 s) – sechs Stufen würden ein ganzes
+   * Live-Fenster verschenken, bevor der Befund vollständig ist.
+   */
+  sseQuickTries = 0;
   /**
    * Schalter für den SSE-Weg. Aus heißt: die Abfolge bleibt beim WebSocket
    * (Versuch 1, 2, 3 …). Gedacht als Not-Aus, falls der Strom auf einem Gerät
@@ -1032,6 +1089,9 @@ export class LiveTimingClient {
     }
     this.sseStrom = null;
     this.sseFailStreak = 0;
+    this.sseVersuch = 0;
+    this.sseKopfName = '';
+    this.sseQuickTries = 0;
     this.attempts = 0;
     this.directDetail = '';
     this.lastError = '';
@@ -1076,8 +1136,18 @@ export class LiveTimingClient {
         let ok = false;
         if (weg === 'sse') {
           ok = await this.sseTransport(gen);
-          if (ok) this.sseFailStreak = 0;
-          else this.sseFailStreak += 1;
+          if (ok) {
+            this.sseFailStreak = 0;
+            this.sseQuickTries = 0;
+          } else {
+            this.sseFailStreak += 1;
+            // Matrix zügig durchmessen: nächste Stufe ohne Pause. Erst wenn jede
+            // Stufe einmal dran war, gilt die reguläre Wartezeit.
+            if (this.sseQuickTries < SSE_KOPF_STUFEN.length) {
+              this.sseQuickTries += 1;
+              continue;
+            }
+          }
         } else {
           ok = await this.connectOnce(WS_URL_VARIANTS[(attempt - 1) % WS_URL_VARIANTS.length], gen);
         }
@@ -1251,7 +1321,21 @@ export class LiveTimingClient {
     const hubRaw = String(neg.hubUrl ?? '').trim();
     const hub = hubRaw.startsWith('/') ? hubRaw : HUB_RUECKFALL;
     const urls = sseUrls(hub, neg.token);
-    this.diag(`sse-auf: hub=${hub} tok=${neg.token.length} pfad=/connect?transport=${SSE_TRANSPORT}`, true);
+    const stufe = SSE_KOPF_STUFEN[this.sseVersuch % SSE_KOPF_STUFEN.length];
+    this.sseVersuch += 1;
+    this.sseKopfName = stufe.name;
+    const kopf: Record<string, string> = {};
+    for (const feld of stufe.felder) {
+      if (feld === 'Cookie' && neg.cookie) kopf['Cookie'] = neg.cookie;
+      else if (feld === 'Origin') kopf['Origin'] = ORIGIN;
+      else if (feld === 'User-Agent') kopf['User-Agent'] = USER_AGENT;
+    }
+    this.diag(
+      `sse-auf: kopf=${stufe.name}(${stufe.felder.length}) hub=${hub} tok=${neg.token.length} cookie=${
+        neg.cookie ? neg.cookie.length : 0
+      } pfad=/connect?transport=${SSE_TRANSPORT}`,
+      true,
+    );
 
     const req = this.sseSend
       ? (u: string, i: any, ms: number) => this.sseSend!(u, i, ms)
@@ -1264,8 +1348,7 @@ export class LiveTimingClient {
             method: 'POST',
             credentials: 'include',
             headers: {
-              'User-Agent': USER_AGENT,
-              Origin: ORIGIN,
+              ...kopf,
               'Content-Type': 'text/plain;charset=UTF-8',
             },
             body,
@@ -1349,9 +1432,20 @@ export class LiveTimingClient {
       }, warteMs);
 
       try {
-        const strom = oeffner(urls.connect, { 'User-Agent': USER_AGENT }, {
-          onOffen: () => {
-            this.diag('sse-offen: Antwort kommt, Handshake wird gesendet', true);
+        const strom = oeffner(urls.connect, kopf, {
+          onOffen: (info) => {
+            const auskunft = String(info ?? '');
+            const m = /status=(\d+)/.exec(auskunft);
+            const status = m ? Number(m[1]) : 0;
+            this.diag(`sse-offen: ${auskunft || 'Antwort kommt'}`, true);
+            if (status >= 400) {
+              // Sofort aufgeben und die nächste Kopfzeilen-Stufe probieren:
+              // Warten auf den Wächter würde 15 s pro Variante kosten und das
+              // Live-Fenster verschenken.
+              this.diag(`sse-status-ko: HTTP ${status} kopf=${stufe.name} – Handshake uebersprungen`, true);
+              scheitern(`SSE: HTTP ${status} (kopf=${stufe.name})`);
+              return;
+            }
             void post(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR, 'handshake');
           },
           onDaten: (text) => {
