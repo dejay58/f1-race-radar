@@ -621,10 +621,21 @@ const SSE_HANDSHAKE_MS = 15_000;
 const SSE_PING_MS = 15_000;
 
 /** Empfangs- und Sendeadresse fuer einen HTTP-Transport des SignalR-Hubs. */
-export function sseUrls(hub: string, token: string, transport = SSE_TRANSPORT): { connect: string; send: string } {
+export function sseUrls(
+  hub: string,
+  token: string,
+  transport = SSE_TRANSPORT,
+  zugang = '',
+): { connect: string; send: string } {
   const pfad = hub.startsWith('/') ? hub : `/${hub}`;
   const basis = `${ORIGIN}${pfad}`;
-  const q = `transport=${transport}&connectionToken=${encodeURIComponent(token)}`;
+  // U26: Liefert negotiate einen `accessToken`, haengt SignalR ihn als
+  // `access_token` an die Verbindungs-URL. Fehlt er dort, antwortet die
+  // Zugangskontrolle mit 401 – genau der Befund vom 04.12.2026 auf allen
+  // sechs Kopfzeilen-Stufen.
+  const q =
+    `transport=${transport}&connectionToken=${encodeURIComponent(token)}` +
+    (zugang ? `&access_token=${encodeURIComponent(zugang)}` : '');
   return { connect: `${basis}/connect?${q}`, send: `${basis}/send?${q}` };
 }
 
@@ -690,8 +701,13 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
   try {
     xhr.open('GET', url, true);
     (xhr as any).withCredentials = true;
-    try { xhr.setRequestHeader('Accept', 'text/event-stream'); angenommen.push('Accept'); }
-    catch { abgelehnt.push('Accept'); }
+    // `keineaccept` ist keine echte Kopfzeile, sondern eine Messstufe (U26):
+    // dann bleibt `Accept` ganz weg.
+    const ohneAccept = Object.prototype.hasOwnProperty.call(headers, 'keineaccept');
+    if (!ohneAccept) {
+      try { xhr.setRequestHeader('Accept', 'text/event-stream'); angenommen.push('Accept'); }
+      catch { abgelehnt.push('Accept'); }
+    }
     try { xhr.setRequestHeader('Cache-Control', 'no-cache'); angenommen.push('Cache-Control'); }
     catch { abgelehnt.push('Cache-Control'); }
     for (const k of Object.keys(headers)) {
@@ -708,11 +724,35 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
       }
     };
     xhr.onprogress = () => h.onDaten(String(xhr.responseText ?? ''));
+    // U26: Bei einer Ablehnung ist der ANTWORTTEXT der einzige Hinweis darauf,
+    // WER ablehnt (Lastverteiler, SignalR-Hub, Zugangskontrolle) und WARUM.
+    // Vorher stand dort nur `load status=401` – ohne Text war jede Deutung
+    // geraten. Kopfzeilen werden nur als NAMEN gemeldet, nie als Werte.
+    const antwortKopf = () => {
+      try {
+        return String(xhr.getAllResponseHeaders() ?? '')
+          .split('\n')
+          .map((z) => z.split(':')[0].trim().toLowerCase())
+          .filter(Boolean)
+          .slice(0, 10)
+          .join(',');
+      } catch {
+        return '?';
+      }
+    };
+    const antwortText = () => {
+      try {
+        return String(xhr.responseText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      } catch {
+        return '';
+      }
+    };
     xhr.onload = () => {
       h.onDaten(String(xhr.responseText ?? ''));
-      h.onEnde(`load status=${xhr.status}`);
+      h.onEnde(`load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}]`);
     };
-    xhr.onerror = () => h.onFehler(`netzfehler status=${xhr.status}`);
+    xhr.onerror = () =>
+      h.onFehler(`netzfehler status=${xhr.status} akopf=[${antwortKopf()}]`);
     xhr.ontimeout = () => h.onFehler('zeitueberschreitung');
     xhr.send();
   } catch (e: any) {
@@ -751,6 +791,10 @@ const SSE_KOPF_STUFEN = [
   { name: 'agentorigin', felder: ['User-Agent', 'Origin'] },
   { name: 'origin', felder: ['Origin'] },
   { name: 'keine', felder: [] },
+  // U26: SignalR verlangt zu SSE `Accept: text/event-stream`. Wenn der Server
+  // genau diese Kopfzeile nicht mag, ist sie der einzige Unterschied zwischen
+  // den sechs Stufen oben. Gemessen wird beides.
+  { name: 'keineaccept', felder: ['keineaccept'] },
 ] as const;
 
 /**
@@ -1293,11 +1337,16 @@ export class LiveTimingClient {
       .filter(Boolean)
       .join(',');
     this.diag(
-      `neg: transports=[${this.serverTransports.join('|') || 'keine'}] ssl=${
+      // U26 – Reihenfolge geaendert, eigener Fehler: `acc=` stand an dritter
+      // Stelle und fiel der 120-Zeichen-Kappung zum Opfer. Ob negotiate einen
+      // Zugangstoken liefert, war dadurch am Geraet nie lesbar. Jetzt zuerst.
+      `neg: acc=${this.accessToken.length} tok=${token.length} ssl=${
         this.sslRedirect ? 1 : 0
-      } acc=${this.accessToken.length} tok=${token.length} id=${String(
+      } transports=[${this.serverTransports.join('|') || 'keine'}] id=${String(
         data?.connectionId ?? '',
-      ).length} hub=${hubUrl || 'leer'} creds=${creds} cookie=[${cookieNamenListe}]`,
+      ).length} hub=${hubUrl || 'leer'} creds=${creds} felder=[${Object.keys(data ?? {})
+        .slice(0, 8)
+        .join(',')}]`,
       true,
     );
     return { token, cookie, hubUrl, connectionId: String(data?.connectionId ?? '') };
@@ -1320,7 +1369,8 @@ export class LiveTimingClient {
     if (this.stopRequested || gen !== this.generation) return false;
     const hubRaw = String(neg.hubUrl ?? '').trim();
     const hub = hubRaw.startsWith('/') ? hubRaw : HUB_RUECKFALL;
-    const urls = sseUrls(hub, neg.token);
+    const zugang = this.accessToken || '';
+    const urls = sseUrls(hub, neg.token, SSE_TRANSPORT, zugang);
     const stufe = SSE_KOPF_STUFEN[this.sseVersuch % SSE_KOPF_STUFEN.length];
     this.sseVersuch += 1;
     this.sseKopfName = stufe.name;
@@ -1329,11 +1379,13 @@ export class LiveTimingClient {
       if (feld === 'Cookie' && neg.cookie) kopf['Cookie'] = neg.cookie;
       else if (feld === 'Origin') kopf['Origin'] = ORIGIN;
       else if (feld === 'User-Agent') kopf['User-Agent'] = USER_AGENT;
+      // 'keineaccept' ist eine Messstufe, keine Kopfzeile (siehe xhrStream).
+      else if (feld === 'keineaccept') kopf['keineaccept'] = '1';
     }
     this.diag(
-      `sse-auf: kopf=${stufe.name}(${stufe.felder.length}) hub=${hub} tok=${neg.token.length} cookie=${
-        neg.cookie ? neg.cookie.length : 0
-      } pfad=/connect?transport=${SSE_TRANSPORT}`,
+      `sse-auf: kopf=${stufe.name}(${stufe.felder.length}) acc=${zugang.length} hub=${hub} tok=${
+        neg.token.length
+      } cookie=${neg.cookie ? neg.cookie.length : 0} pfad=/connect?transport=${SSE_TRANSPORT}`,
       true,
     );
 

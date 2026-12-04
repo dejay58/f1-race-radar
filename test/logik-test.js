@@ -1942,6 +1942,18 @@ test('SSE-Parser: fertige Blöcke, Teilblöcke, CRLF, mehrzeilige Daten, Komment
   assert.deepStrictEqual(lt.sseEreignisse('', 0), { nachrichten: [], neu: 0 });
 });
 
+test('SSE-Adressen: Zugangstoken wird angehaengt, wenn negotiate einen liefert', () => {
+  // U26-Befund 04.12.2026: SSE bekam auf ALLEN sechs Kopfzeilen-Stufen 401,
+  // waehrend der WebSocket-Weg den Zugangstoken schon immer anhaengte
+  // (Upgrade-Zweig in liveTiming.ts). Ohne access_token gilt die Anfrage als
+  // anonym – genau das Verhalten einer Zugangskontrolle.
+  const ohne = lt.sseUrls('/signalrcore', 'TOK');
+  assert.ok(!ohne.connect.includes('access_token'), 'leerer Token darf nichts anhaengen');
+  const mit = lt.sseUrls('/signalrcore', 'TOK', undefined, 'ZUGANG/1');
+  assert.ok(mit.connect.includes('access_token=ZUGANG%2F1'), 'Schraegstrich muss kodiert werden: ' + mit.connect);
+  assert.ok(mit.send.includes('access_token=ZUGANG%2F1'), 'der Sendepfad braucht denselben Token: ' + mit.send);
+  assert.ok(mit.connect.includes('connectionToken=TOK'), 'der Verbindungstoken bleibt erhalten');
+});
 test('SSE-Adressen: /connect und /send mit transport= und kodiertem connectionToken=', () => {
   const u = lt.sseUrls('/signalrcore', 'TOK/123');
   assert.ok(u.connect.includes('/signalrcore/connect?transport=ServerSentEvents'), u.connect);
@@ -1967,12 +1979,16 @@ test('Transport-Plan: SSE zuerst, Matrix hintereinander, danach zurückgetreten'
   assert.strictEqual(lt.transportPlan(2, 1), 'sse');
   assert.strictEqual(lt.transportPlan(3, 2), 'sse');
   assert.strictEqual(lt.transportPlan(5, 5), 'sse');
-  // Nach sechs Fehlschlägen ist die Matrix durchgemessen: SSE tritt zurück,
-  // damit die Polling-Auslösung nicht verpasst wird; Nachprüfung alle 20.
-  assert.strictEqual(lt.transportPlan(4, 6), 'ws');
-  assert.strictEqual(lt.transportPlan(21, 6), 'sse');
-  assert.strictEqual(lt.transportPlan(41, 9), 'sse');
-  assert.strictEqual(lt.transportPlan(22, 6), 'ws');
+  // Nach der VOLLEN Matrix ist durchgemessen: SSE tritt zurück, damit die
+  // Polling-Auslösung nicht verpasst wird; Nachprüfung alle 20 Versuche.
+  // Die Grenze darf nie hartcodiert werden – U26 hat die Matrix von sechs auf
+  // sieben Stufen verlängert, und genau deshalb fiel diese Prüfung um.
+  const max = 7;
+  assert.strictEqual(lt.transportPlan(4, max - 1), 'sse', 'mitten in der Matrix weiter messen');
+  assert.strictEqual(lt.transportPlan(4, max), 'ws', 'nach der vollen Matrix tritt SSE zurück');
+  assert.strictEqual(lt.transportPlan(21, max), 'sse', 'Nachprüfung alle 20 Versuche');
+  assert.strictEqual(lt.transportPlan(41, max + 2), 'sse');
+  assert.strictEqual(lt.transportPlan(22, max), 'ws');
 });
 
 asyncTest('SSE komplett: Handshake → Subscribe → rote Flagge kommt an', async () => {
@@ -2108,7 +2124,7 @@ asyncTest('SSE-Kopfzeilen-Matrix: HTTP 401 scheitert sofort und dreht die Stufen
   }
 });
 
-asyncTest('SSE-Matrix dreht durch alle sechs Stufen, ohne zu warten', async () => {
+asyncTest('SSE-Matrix dreht durch alle sieben Stufen, ohne zu warten', async () => {
   const c = new lt.LiveTimingClient();
   c.stopRequested = false;
   c.diagEnabled = false;
@@ -2125,12 +2141,12 @@ asyncTest('SSE-Matrix dreht durch alle sechs Stufen, ohne zu warten', async () =
     const anfang = Date.now();
     void c.start('test');
     const bis = Date.now() + 9000;
-    while (Date.now() < bis && namen.length < 6) await new Promise((r) => setTimeout(r, 40));
+    while (Date.now() < bis && namen.length < 7) await new Promise((r) => setTimeout(r, 40));
     const dauer = Date.now() - anfang;
-    assert.strictEqual(namen.length, 6, `alle sechs Stufen müssen drankommen: ${namen.join(' | ')}`);
+    assert.strictEqual(namen.length, 7, `alle sieben Stufen müssen drankommen: ${namen.join(' | ')}`);
     assert.ok(dauer < 8000, `die Matrix darf nicht in Wartezeiten ersticken: ${dauer} ms`);
-    assert.deepStrictEqual(namen, ['Cookie', 'Cookie+User-Agent', 'Cookie+Origin+User-Agent', 'Origin+User-Agent', 'Origin', 'keine']);
-    assert.ok(c.sseFailStreak >= 6, `Fehlschläge zählen: ${c.sseFailStreak}`);
+    assert.deepStrictEqual(namen, ['Cookie', 'Cookie+User-Agent', 'Cookie+Origin+User-Agent', 'Origin+User-Agent', 'Origin', 'keine', 'keineaccept']);
+    assert.ok(c.sseFailStreak >= 7, `Fehlschläge zählen: ${c.sseFailStreak}`);
     assert.strictEqual(lt.transportPlan(4, c.sseFailStreak), 'ws', 'nach der vollen Matrix tritt SSE zurück');
   } finally {
     c.stop();
