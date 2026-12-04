@@ -30,6 +30,7 @@ import { TimingTower } from '../components/pitwall/TimingTower';
 import { Button, Card, Chip, Toggle } from '../components/ui';
 import { liveClient } from '../lib/liveTiming';
 import { pitwallEngine } from '../lib/pitwall/engine';
+import { flaggenMeldung } from '../lib/notifications';
 import { playFlagSound } from '../lib/pitwall/flagSound';
 import { fmtClock } from '../lib/pitwall/format';
 import { cardColumns, cardWidth, contentWidth, orientationOf, sheetSize } from '../lib/pitwall/layout';
@@ -195,8 +196,25 @@ export function LiveScreen({ state }: { state: AppState }) {
       anstehend.push(cls);
       cls = pitwallEngine.consumeFlagSound();
     }
-    if (anstehend.length > 0 && state.settings.flagSounds) {
-      void playFlagSound(anstehend[anstehend.length - 1]);
+    if (anstehend.length > 0) {
+      const letzter = anstehend[anstehend.length - 1];
+      // GERÄTENACHWEIS: ohne diese Zeile war nicht unterscheidbar, ob die App
+      // keinen Wechsel gesehen hat oder den Ton nur nicht spielte. Befund
+      // 04.12.2026: bei der roten Flagge am Ende von FP1 kam beides nicht –
+      // die App hatte schlicht keine Daten (beide Transportwege tot).
+      liveClient.diag(
+        `flagge: wechsel=${anstehend.join('>')} ton=${state.settings.flagSounds ? letzter : 'stumm (Schalter aus)'}`,
+        true,
+      );
+      if (state.settings.flagSounds) {
+        void playFlagSound(letzter).then(
+          () => liveClient.diag(`ton-gespielt: ${letzter}`, true),
+          (e: any) => liveClient.diag(`ton-ko: ${letzter} ${String(e?.message ?? e).slice(0, 60)}`, true),
+        );
+        void flaggenMeldung(letzter).then((ok) =>
+          liveClient.diag(`meldung: ${letzter} ${ok ? 'zugestellt' : 'nicht zugestellt'}`, true),
+        );
+      }
     }
   }, [tick, pw, state.settings.flagSounds]);
 

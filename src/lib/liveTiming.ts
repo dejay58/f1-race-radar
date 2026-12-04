@@ -105,7 +105,7 @@ const DIAG_NTFY = '';
 const DIAG_KEY = 'f1diag-4044f88e3022ba3a';
 const RECORD_SEPARATOR = '\u001e';
 /** Fassung des Verbindungskerns – steht in jedem Diagnosepaket. */
-const KERN_VERSION = 18;
+const KERN_VERSION = 19;
 /** Hoechstzahl Diagnosepakete pro Minute (Schutz vor einem Beacon-Sturm). */
 const DIAG_BUDGET = 40;
 /** Laengste Note im Diagnosepaket – vorher 120, das kappte genau die
@@ -585,6 +585,149 @@ export function backupDecision(input: {
 /** Topics, die beweisen, dass der Direktfeed wirklich inhaltlich liefert. */
 const DIRECT_SWITCH_TOPICS = ['DriverList', 'TimingData', 'SessionInfo', 'SessionData'];
 
+/* =====================================================================
+ * ServerSentEvents – dritter Transportweg (seit 04.12.2026, Kern 19)
+ * =====================================================================
+ * Warum dieser Weg: iOS verbietet es, am WebSocket-Upgrade eigene
+ * Kopfzeilen zu setzen. Setzt man den Lastverteiler-Keks manuell, bricht
+ * der Upgrade sofort ab (ws-ko); laesst man ihn weg, landet die Anfrage auf
+ * einem fremden Rechner, der die ausgehandelte Verbindung nicht kennt
+ * (Wachter nach 10 s, 0 offene Verbindungen – Geraetemessung 29.11.2026).
+ *
+ * Bei einem gewoehnlichen HTTP-Strom holt iOS die Kekse SELBST aus dem
+ * gemeinsamen Keks-Glas (withCredentials), genau wie beim Verhandeln. Die
+ * Zuordnung zum richtigen Rechner bleibt also erhalten, ohne dass die App
+ * eine Kopfzeile setzen muesste. Der Server bietet den Weg ausdruecklich an:
+ * negotiate nennt transports=[WebSockets|ServerSentEvents|LongPolling].
+ *
+ * SignalR ueber SSE:
+ *   GET  {hub}/connect?transport=ServerSentEvents&connectionToken=<token>
+ *        → Strom aus "data: <json>\n\n"-Bloecken; der erste Block ist {}
+ *   POST {hub}/send?transport=ServerSentEvents&connectionToken=<token>
+ *        → Handshake, Subscribe, Ping (je mit 0x1E am Ende)
+ *
+ * Wichtig: LongPolling und SSE brauchen BEIDE den transport-Parameter und
+ * connectionToken. Die alten Polling-Versuche fragten "?id=<token>" ab – das
+ * ist die WebSocket-Schreibweise. Die Antwort "No Connection with that ID"
+ * war deshalb moeglicherweise eine falsche Adresse und nicht der
+ * Lastverteiler (Befund 29.11.2026, neu bewertet am 04.12.2026).
+ */
+
+/** Transportname, wie ihn negotiate in availableTransports nennt. */
+const SSE_TRANSPORT = 'ServerSentEvents';
+/** So lange darf die Handshake-Antwort auf sich warten lassen. */
+const SSE_HANDSHAKE_MS = 15_000;
+/** Eigener Ping ueber den Sendepfad – sonst trennt der Server nach ~30 s. */
+const SSE_PING_MS = 15_000;
+
+/** Empfangs- und Sendeadresse fuer einen HTTP-Transport des SignalR-Hubs. */
+export function sseUrls(hub: string, token: string, transport = SSE_TRANSPORT): { connect: string; send: string } {
+  const pfad = hub.startsWith('/') ? hub : `/${hub}`;
+  const basis = `${ORIGIN}${pfad}`;
+  const q = `transport=${transport}&connectionToken=${encodeURIComponent(token)}`;
+  return { connect: `${basis}/connect?${q}`, send: `${basis}/send?${q}` };
+}
+
+/**
+ * Zerlegt den bisher empfangenen Stromtext in fertige SSE-Bloecke.
+ *
+ * `ab` ist die Stelle, bis zu der schon gelesen wurde – der Strom liefert
+ * naemlich immer den GESAMTEN Text seit dem Oeffnen, nicht nur das neue
+ * Stueck. Unvollstaendige Bloecke am Ende bleiben stehen und werden beim
+ * naechsten Aufruf geholt. Reine Funktion, damit sie ohne Geraet pruefbar ist.
+ */
+export function sseEreignisse(text: string, ab: number): { nachrichten: string[]; neu: number } {
+  const nachrichten: string[] = [];
+  let i = ab < 0 ? 0 : ab;
+  while (i < text.length) {
+    const nn = text.indexOf('\n\n', i);
+    const rr = text.indexOf('\r\n\r\n', i);
+    let ende = -1;
+    let laenge = 0;
+    if (nn >= 0 && (rr < 0 || nn <= rr)) { ende = nn; laenge = 2; }
+    else if (rr >= 0) { ende = rr; laenge = 4; }
+    if (ende < 0) break; // angefangener Block – warten auf den Rest
+    const block = text.slice(i, ende);
+    i = ende + laenge;
+    const daten = block
+      .split(/\r?\n/)
+      .filter((z) => z.startsWith('data:'))
+      .map((z) => z.slice(5).replace(/^ /, ''));
+    if (daten.length) nachrichten.push(daten.join('\n'));
+  }
+  return { nachrichten, neu: i };
+}
+
+export type SseHandlers = {
+  onOffen: () => void;
+  onDaten: (gesamterText: string) => void;
+  onFehler: (info: string) => void;
+  onEnde: (info: string) => void;
+};
+export type SseOeffner = (
+  url: string,
+  headers: Record<string, string>,
+  h: SseHandlers,
+) => { schliessen(): void };
+
+/**
+ * Strom oeffnen mit XMLHttpRequest. React Native liefert bei einem
+ * Stromantwort-GET ueber `onprogress` den wachsenden `responseText` – genau
+ * das braucht SSE. `fetch` puffert in React Native dagegen die ganze Antwort
+ * und liefert keinen Zwischenstand.
+ *
+ * `withCredentials = true` laesst iOS die Kekse aus dem gemeinsamen Glas
+ * mitschicken – ohne manuellen Cookie-Wert, der die Anfrage ungueltig machen
+ * wuerde.
+ */
+export const xhrStream: SseOeffner = (url, headers, h) => {
+  const xhr = new XMLHttpRequest();
+  try {
+    xhr.open('GET', url, true);
+    (xhr as any).withCredentials = true;
+    xhr.setRequestHeader('Accept', 'text/event-stream');
+    xhr.setRequestHeader('Cache-Control', 'no-cache');
+    for (const k of Object.keys(headers)) {
+      try { xhr.setRequestHeader(k, headers[k]); } catch { /* iOS ueberschreibt manche */ }
+    }
+    xhr.onreadystatechange = () => {
+      // 2 = HEADERS_RECEIVED: die Antwort kommt, der Strom ist offen
+      if (xhr.readyState === 2) h.onOffen();
+    };
+    xhr.onprogress = () => h.onDaten(String(xhr.responseText ?? ''));
+    xhr.onload = () => {
+      h.onDaten(String(xhr.responseText ?? ''));
+      h.onEnde(`load status=${xhr.status}`);
+    };
+    xhr.onerror = () => h.onFehler(`netzfehler status=${xhr.status}`);
+    xhr.ontimeout = () => h.onFehler('zeitueberschreitung');
+    xhr.send();
+  } catch (e: any) {
+    h.onFehler(`open-ko: ${String(e?.message ?? e).slice(0, 60)}`);
+  }
+  return { schliessen: () => { try { xhr.abort(); } catch { /* ignorieren */ } } };
+};
+
+/**
+ * Welcher Transportweg ist an der Reihe? SSE bekommt den ersten Versuch und
+ * danach jeden dritten – der WebSocket-Weg ist auf iOS gemessen chancenlos
+ * (W1/W2), soll aber als Vergleich weiterhin meldbar bleiben.
+ */
+/** So viele SSE-Fehlschläge in Folge, bis der Weg zurücktritt. */
+const SSE_MAX_RUNDEN = 2;
+
+export function transportPlan(attempt: number, sseFailStreak = 0): 'sse' | 'ws' {
+  const n = attempt > 0 ? attempt : 1;
+  // Zwei erfolglose Runden sind genug Beleg – danach gehört die Abfolge dem
+  // WebSocket, damit SSE die Polling-Auslösung (8 WS-Fehlschläge) nicht
+  // ausbremst. Grund: jeder SSE-Fehlschlag kostet eine volle Wartezeit, während
+  // WebSocket-Fehlschläge als Schnellversuche ohne Pause weiterlaufen.
+  // Alle 20 Versuche wird SSE trotzdem einmal nachgeprüft (im Betrieb etwa
+  // alle paar Minuten), falls der Weg später doch trägt.
+  if (sseFailStreak >= SSE_MAX_RUNDEN) return n % 20 === 1 ? 'sse' : 'ws';
+  return n % 3 === 1 ? 'sse' : 'ws';
+}
+
 export class LiveTimingClient {
   topics: Record<string, any> = {};
   status: LiveStatus = 'aus';
@@ -642,7 +785,7 @@ export class LiveTimingClient {
   /** Löst die Wartezeit zwischen zwei Versuchen vorzeitig auf. */
   private wakeUp: (() => void) | null = null;
   /** Transport, der die Daten bringt: '' = noch keiner, 'ws', 'poll' (HTTP). */
-  transport: '' | 'ws' | 'poll' = '';
+  transport: '' | 'ws' | 'poll' | 'sse' = '';
   /** Nur für Tests: alternativer WebSocket-Konstruktor (sonst der globale). */
   wsCtor: any = null;
   /**
@@ -665,6 +808,23 @@ export class LiveTimingClient {
   backupFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
   /** Nur für Tests: alternatives fetch für das Polling (sonst requestWithTimeout). */
   pollFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
+  /** SSE: offener Strom, eigener Ping-Timer und Test-Hook fuer den Oeffner. */
+  sseStrom: { schliessen(): void } | null = null;
+  ssePingTimer: any = null;
+  sseOeffner: SseOeffner | null = null;
+  /** SSE-Fehlschläge in Folge – ab SSE_MAX_RUNDEN tritt der Weg zurück. */
+  sseFailStreak = 0;
+  /**
+   * Schalter für den SSE-Weg. Aus heißt: die Abfolge bleibt beim WebSocket
+   * (Versuch 1, 2, 3 …). Gedacht als Not-Aus, falls der Strom auf einem Gerät
+   * unerwartet Ärger macht, und für Prüfungen gegen einen Feed-Nachbau, der
+   * nur WebSocket und LongPolling spricht (test/mock, Stand 04.12.2026).
+   */
+  sseErlaubt = true;
+  /** Sendepfad-Hook (wie pollFetch): hält Prüfungen hermetisch, keine globalen Patches. */
+  sseSend: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
+  /** Wartezeit auf die Handshake-Antwort – als Feld, damit sie prüfbar ist. */
+  sseHandshakeMs = SSE_HANDSHAKE_MS;
   /** Kennung des laufenden Funk-Updates (von der Oberfläche gesetzt), für den Beacon. */
   diagUpdateId = 'embedded';
   /** Beacon erst scharf, wenn die Oberfläche ihn freigibt (Tests bleiben stumm). */
@@ -861,6 +1021,17 @@ export class LiveTimingClient {
       /* ignorieren */
     }
     this.ws = null;
+    if (this.ssePingTimer) {
+      clearInterval(this.ssePingTimer);
+      this.ssePingTimer = null;
+    }
+    try {
+      this.sseStrom?.schliessen();
+    } catch {
+      /* ignorieren */
+    }
+    this.sseStrom = null;
+    this.sseFailStreak = 0;
     this.attempts = 0;
     this.directDetail = '';
     this.lastError = '';
@@ -899,7 +1070,17 @@ export class LiveTimingClient {
       this.attempts += 1;
       const attempt = this.attempts;
       try {
-        const ok = await this.connectOnce(WS_URL_VARIANTS[(attempt - 1) % WS_URL_VARIANTS.length], gen);
+        // Kern 19: SSE bekommt den ersten Versuch und jeden dritten. Der
+        // WebSocket-Weg bleibt im Plan, damit die Diagnose vergleichbar bleibt.
+        const weg = this.sseErlaubt ? transportPlan(attempt, this.sseFailStreak) : 'ws';
+        let ok = false;
+        if (weg === 'sse') {
+          ok = await this.sseTransport(gen);
+          if (ok) this.sseFailStreak = 0;
+          else this.sseFailStreak += 1;
+        } else {
+          ok = await this.connectOnce(WS_URL_VARIANTS[(attempt - 1) % WS_URL_VARIANTS.length], gen);
+        }
         if (ok) {
           this.directDetail = '';
           this.lastError = '';
@@ -937,7 +1118,9 @@ export class LiveTimingClient {
       // Referenzbefund: F1 lehnt einen TEIL frischer Tokens beim Upgrade mit
       // 404 ab -> sofort mit frischem Token nachlegen (ohne Pause), erst nach
       // WS_QUICK_TRIES Fehlversuchen greift die reguläre Wartezeit.
-      if (/WebSocket-Fehler|Geschlossen/.test(msg) && this.quickTries < WS_QUICK_TRIES) {
+      // SSE-Fehlschläge zählen mit: Auch hier lehnt F1 einen Teil frisch
+      // ausgehandelter Tokens ab, und Warten hilft dagegen nicht (Kern 19).
+      if (/WebSocket-Fehler|Geschlossen|^SSE:/.test(msg) && this.quickTries < WS_QUICK_TRIES) {
         this.quickTries += 1;
         continue;
       }
@@ -1048,6 +1231,175 @@ export class LiveTimingClient {
       true,
     );
     return { token, cookie, hubUrl, connectionId: String(data?.connectionId ?? '') };
+  }
+
+  /**
+   * Verbindung ueber ServerSentEvents. Liefert true, sobald der Handshake
+   * beantwortet ist – der Strom bleibt danach offen und die Watchdog
+   * uebernimmt, genau wie beim WebSocket-Weg.
+   */
+  private async sseTransport(gen: number): Promise<boolean> {
+    if (this.stopRequested || gen !== this.generation) return false;
+    let neg: { token: string; cookie: string; hubUrl: string; connectionId: string };
+    try {
+      neg = await this.negotiate();
+    } catch (e: any) {
+      this.diag(`sse-neg-ko: ${String(e?.message ?? e).slice(0, 80)}`, true);
+      return false;
+    }
+    if (this.stopRequested || gen !== this.generation) return false;
+    const hubRaw = String(neg.hubUrl ?? '').trim();
+    const hub = hubRaw.startsWith('/') ? hubRaw : HUB_RUECKFALL;
+    const urls = sseUrls(hub, neg.token);
+    this.diag(`sse-auf: hub=${hub} tok=${neg.token.length} pfad=/connect?transport=${SSE_TRANSPORT}`, true);
+
+    const req = this.sseSend
+      ? (u: string, i: any, ms: number) => this.sseSend!(u, i, ms)
+      : (u: string, i: any, ms: number) => requestWithTimeout(u, i, ms);
+    const post = async (body: string, was: string): Promise<number> => {
+      try {
+        const r = await req(
+          urls.send,
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'User-Agent': USER_AGENT,
+              Origin: ORIGIN,
+              'Content-Type': 'text/plain;charset=UTF-8',
+            },
+            body,
+          },
+          8000,
+        );
+        if (!r.ok) this.diag(`sse-${was}-ko: HTTP ${r.status}`, true);
+        return r.status;
+      } catch (e: any) {
+        this.diag(`sse-${was}-fehler: ${String(e?.message ?? e).slice(0, 60)}`, true);
+        return 0;
+      }
+    };
+
+    return await new Promise<boolean>((resolve) => {
+      let fertig = false;
+      let handshake = false;
+      let offset = 0;
+      let leerRahmen = 0;
+      const oeffner = this.sseOeffner ?? xhrStream;
+
+      const aufraeumen = () => {
+        if (this.ssePingTimer) { clearInterval(this.ssePingTimer); this.ssePingTimer = null; }
+        if (waechter) { clearTimeout(waechter); }
+        if (this.sseStrom) { try { this.sseStrom.schliessen(); } catch { /* ignorieren */ } this.sseStrom = null; }
+      };
+      const scheitern = (info: string) => {
+        if (fertig) return;
+        fertig = true;
+        aufraeumen();
+        this.lastError = info.slice(0, 140);
+        resolve(false);
+      };
+
+      const verarbeite = (roh: string) => {
+        const t = roh.trim();
+        if (!t) return;
+        if (t === '{}') {
+          leerRahmen += 1;
+          if (leerRahmen === 1) this.diag('sse-erste: leerer Rahmen – Strom liefert', true);
+          return;
+        }
+        for (const teil of t.split(RECORD_SEPARATOR)) {
+          const st = teil.trim();
+          if (!st) continue;
+          let msg: any;
+          try { msg = JSON.parse(st); } catch { this.diag(`sse-parse-ko: ${st.slice(0, 60)}`, true); continue; }
+          if (!handshake && msg?.type === 0) {
+            handshake = true;
+            this.transport = 'sse';
+            this.diag(`sse-handshake: type=0 nach ${leerRahmen} leeren Rahmen`, true);
+            void post(
+              JSON.stringify({ type: 1, invocationId: '1', target: 'Subscribe', arguments: [this.subTopics()] }) + RECORD_SEPARATOR,
+              'subscribe',
+            );
+            this.setPartial({
+              connected: true,
+              connecting: false,
+              status: 'live',
+              detail: `${this.subTopics().length} Kanäle abonniert (SSE)`,
+              mode: 'direct',
+            });
+            this.composeAndUpdate();
+            this.startWatchdog();
+            this.ssePingTimer = setInterval(() => {
+              void post(JSON.stringify({ type: 6 }) + RECORD_SEPARATOR, 'ping');
+            }, SSE_PING_MS);
+            if (!fertig) { fertig = true; if (waechter) clearTimeout(waechter); resolve(true); }
+            return;
+          }
+          this.handleFrame(msg);
+        }
+      };
+
+      const warteMs = this.sseHandshakeMs > 0 ? this.sseHandshakeMs : SSE_HANDSHAKE_MS;
+      const waechter = setTimeout(() => {
+        if (!handshake) {
+          this.diag(`sse-waechter: nach ${Math.round(warteMs / 1000)} s keine Handshake-Antwort`, true);
+          scheitern(`SSE: keine Handshake-Antwort (${Math.round(warteMs / 1000)} s)`);
+        }
+      }, warteMs);
+
+      try {
+        const strom = oeffner(urls.connect, { 'User-Agent': USER_AGENT }, {
+          onOffen: () => {
+            this.diag('sse-offen: Antwort kommt, Handshake wird gesendet', true);
+            void post(JSON.stringify({ protocol: 'json', version: 1 }) + RECORD_SEPARATOR, 'handshake');
+          },
+          onDaten: (text) => {
+            const { nachrichten, neu } = sseEreignisse(String(text ?? ''), offset);
+            offset = neu;
+            for (const n of nachrichten) verarbeite(n);
+          },
+          onFehler: (info) => {
+            if (handshake) this.sseVerloren(info);
+            else { this.diag(`sse-ko: ${info}`, true); scheitern(`SSE: ${info}`); }
+          },
+          onEnde: (info) => {
+            if (handshake) this.sseVerloren(info);
+            else { this.diag(`sse-zu: ${info}`, true); scheitern(`SSE: ${info}`); }
+          },
+        });
+        // Der Oeffner darf synchron scheitern (z. B. kein XMLHttpRequest unter
+        // Node): Dann ist `fertig` schon true und es darf kein toter Strom am
+        // Objekt hängen bleiben.
+        if (fertig) { try { strom.schliessen(); } catch { /* ignorieren */ } }
+        else this.sseStrom = strom;
+      } catch (e: any) {
+        this.diag(`sse-open-ko: ${String(e?.message ?? e).slice(0, 60)}`, true);
+        scheitern(`SSE: Oeffnen fehlgeschlagen`);
+      }
+    });
+  }
+
+  /**
+   * SSE-Strom ist nach gelungenem Handshake abgerissen. Aufraeumen, Zustand
+   * zuruecksetzen und neu verbinden – aber NUR einmal und nur, solange dieselbe
+   * Generation laeuft (Lehre aus dem Amoklauf vom 29.11.2026, W10).
+   */
+  private sseVerloren(grund: string): void {
+    this.diag(`sse-verloren: ${grund.slice(0, 80)}`, true);
+    if (this.ssePingTimer) { clearInterval(this.ssePingTimer); this.ssePingTimer = null; }
+    try { this.sseStrom?.schliessen(); } catch { /* ignorieren */ }
+    this.sseStrom = null;
+    this.transport = '';
+    if (this.stopRequested) return;
+    this.setPartial({
+      connected: false,
+      connecting: true,
+      status: 'verbinde',
+      detail: 'SSE-Strom beendet – verbinde neu',
+    });
+    this.composeAndUpdate();
+    void this.connectLoop(this.generation);
   }
 
   /** Fehlversuche des Pollings – nur fuer die Diagnose gezaehlt. */
@@ -1170,6 +1522,11 @@ export class LiveTimingClient {
     // Referenzprinzip: F1 lehnt einen Teil frischer Tokens mit 404 ab ->
     // JEDE Variante bekommt ihr EIGENES negotiate (frisches Token + Cookie).
     for (const variante of [
+      // NEU (04.12.2026): LongPolling braucht ?transport=LongPolling&
+      // connectionToken=… auf dem Pfad /connect – NICHT ?id=<token>, das ist
+      // die WebSocket-Schreibweise. Die 404 „No Connection with that ID" vom
+      // 29.11. war deshalb vermutlich eine falsche Adresse.
+      { pfad: `${HUB_RUECKFALL}/connect`, quelle: 'token', transport: 'LongPolling' },
       // Befund Update 16 am Geraet (29.11.2026): negotiate liefert KEIN url-Feld
       // (hub=leer), dafuer connectionId UND connectionToken. Die alte Vorlage
       // '/signalrcore/' MIT Schraegstrich war die einzige, die probiert wurde -
@@ -1179,7 +1536,7 @@ export class LiveTimingClient {
       { pfad: HUB_RUECKFALL, quelle: 'id' },
       { pfad: '/signalrcore/?hub=Streaming', quelle: 'token' },
       { pfad: '/signalrcore/', quelle: 'token' },
-    ]) {
+    ] as { pfad: string; quelle: string; transport?: string }[]) {
       let token = '';
       try {
         const neg = await this.negotiate();
@@ -1199,7 +1556,9 @@ export class LiveTimingClient {
         Origin: ORIGIN,
         ...(cookie ? { Cookie: cookie } : {}),
       };
-      const cand = `${candBase}id=${encodeURIComponent(token)}`;
+      const cand = variante.transport
+        ? `${candBase}transport=${variante.transport}&connectionToken=${encodeURIComponent(token)}`
+        : `${candBase}id=${encodeURIComponent(token)}`;
       const kopfzeilen: Record<string, string> = {
         ...headers,
         'Content-Type': 'text/plain;charset=UTF-8',
@@ -1617,6 +1976,11 @@ export class LiveTimingClient {
       if (silentMs > 45000) {
         this.detail = 'keine Daten mehr – verbinde neu';
         this.startBackup('warm');
+        if (this.transport === 'sse') {
+          // Kein ws-Objekt: den Strom abreissen und neu verbinden.
+          this.sseVerloren('keine Daten seit 45 s');
+          return;
+        }
         try {
           this.ws?.close();
         } catch {

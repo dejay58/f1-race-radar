@@ -354,3 +354,64 @@ export async function countScheduled(): Promise<number> {
     return -1;
   }
 }
+
+
+/* =====================================================================
+ * Flaggen-Meldung – Push bei jedem Wechsel des Streckenzustands
+ * =====================================================================
+ * Anwenderbefund 04.12.2026: „keine Pushnachricht bekommen oder auch keinen
+ * Sound, wo auf rote Flagge gewechselt wurde am Ende". Zwei Ursachen, eine
+ * davon ist die eigentliche:
+ *
+ *   1. Die App hatte während FP1 ÜBERHAUPT KEINE DATEN. Der Direktweg
+ *      scheitert am WebSocket-Upgrade (W1/W2), und die Ausweichroute
+ *      verbindet sich nur zu Qualifying/Sprint/Rennen – Trainings sind dort
+ *      ausgespart. Ohne Daten kein Streckenzustand, ohne Zustand kein Ton.
+ *      Das ist der Punkt, den der SSE-Transport (Kern 19) lösen soll.
+ *   2. Es gab bisher nur einen Ton IN der App, keine Meldung ins
+ *      Mitteilungszentrum. Die kommt hier dazu.
+ *
+ * Ehrliche Grenze: iOS friert JavaScript ein, sobald die App nicht mehr im
+ * Vordergrund läuft. Diese Meldung kann also nur ausgelöst werden, solange
+ * die App läuft und Daten empfängt. Eine Benachrichtigung bei gesperrtem
+ * Gerät braucht einen Server, der sie schickt – das ist die Heimserver-Route,
+ * die ausdrücklich nicht gewollt ist (R3).
+ */
+
+const FLAGGEN_TEXT: Record<string, { titel: string; text: string }> = {
+  red:      { titel: '🔴 Rote Flagge',              text: 'Session unterbrochen – die Strecke ist gesperrt.' },
+  sc:       { titel: '🚗 Safety Car',               text: 'Safety Car auf der Strecke.' },
+  vsc:      { titel: '⚠️ Virtuelles Safety Car',    text: 'VSC aktiv – Tempo begrenzt.' },
+  yellow:   { titel: '🟡 Gelbe Flagge',             text: 'Gelb auf der Strecke.' },
+  ending:   { titel: '✅ VSC wird aufgehoben',      text: 'Die Strecke wird gleich wieder freigegeben.' },
+  green:    { titel: '🟢 Strecke frei',             text: 'Alle Flaggen aufgehoben.' },
+  chequered:{ titel: '🏁 Zielankunft',              text: 'Die Session ist beendet.' },
+};
+
+/**
+ * Sofort-Meldung ins Mitteilungszentrum bei einem Flaggenwechsel.
+ * Liefert false, wenn die Berechtigung fehlt oder das System ablehnt –
+ * der Ton in der App ist davon unabhängig.
+ */
+export async function flaggenMeldung(cls: string): Promise<boolean> {
+  const inhalt = FLAGGEN_TEXT[cls];
+  if (!inhalt) return false;
+  try {
+    const p = await Notifications.getPermissionsAsync();
+    if (!p.granted) return false;
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: inhalt.titel,
+        body: inhalt.text,
+        data: { flagge: cls, goLive: true },
+        sound: 'default',
+        categoryIdentifier: CATEGORY_ID,
+      },
+      // trigger: null = sofort, ohne Zeitplan
+      trigger: null,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}

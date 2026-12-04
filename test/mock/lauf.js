@@ -104,6 +104,13 @@ function check(bezeichnung, bedingung, zusatz) {
   const c = new Klient();
   c.diagEnabled = false;      // keine Beacons aus dem Test
   c.keepAlive = true;         // Fenster-Verwaltung darf nicht trennen
+  // Der Nachbau spricht nur WebSocket und LongPolling – ServerSentEvents ist
+  // hier nicht eingebaut (Stand 04.12.2026, offene Aufgabe B12). Ohne diesen
+  // Schalter verbrauchte der SSE-Versuch ein Token und die absichtlich
+  // abgelehnten Tokens der Prüfung „Update 10 heilt abgelehnte Tokens" liefen
+  // ins Leere. Der SSE-Weg selbst ist in der Suite hermetisch belegt
+  // (Abschnitt 26: Handshake, Subscribe, Feed-Daten, Wächter, Abriss).
+  c.sseErlaubt = false;
   void c.start('Mock-Test');
 
   // 4) warten, bis Daten kommen

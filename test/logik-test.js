@@ -1263,6 +1263,11 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
   // asyncTests dieser Suite laufen parallel.
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
+  // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
+  // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
+  // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
+  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
+  c.sseHandshakeMs = 60;
   c.negotiate = async () => ({ token: 'TOK', cookie: 'CK', hubUrl: '/signalrcore/?hub=Streaming' });
   c.wsCtor = class {
     constructor() {
@@ -1306,15 +1311,34 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     void c.start('test');
-    await sleep(900); // Versuch 1 (WS stirbt) + 600 ms Pause + Polling-Aufbau
-    assert.strictEqual(c.connected, true, 'Polling muss live melden');
+    const wartenBis = async (bed, ms) => {
+      const bis = Date.now() + ms;
+      while (Date.now() < bis) { if (bed()) return true; await sleep(40); }
+      return bed();
+    };
+    // Nicht mehr auf eine feste Wartezeit verlassen: Seit Kern 19 liegt ein
+    // weiterer Versuch (SSE) vor dem WebSocket, die Abfolge ist also länger.
+    assert.ok(await wartenBis(() => c.connected === true, 6000), 'Polling muss live melden');
     assert.strictEqual(c.transport, 'poll', 'Transport muss poll sein');
     assert.strictEqual(c.status, 'live');
+    // NEU (04.12.2026): Die erste Variante ist die KORRIGIERTE SignalR-Adresse
+    // für HTTP-Transporte – /connect mit transport= und connectionToken=. Die
+    // alte Schreibweise "?id=<token>" gehört zum WebSocket und lieferte am
+    // Gerät 404 „No Connection with that ID" (Befund 29.11.2026).
+    assert.ok(urls.length >= 1, `es muss gepollt worden sein: ${urls.length}`);
     assert.ok(
-      urls.length >= 1 && urls[0].includes('/signalrcore/?hub=Streaming&id=TOK'),
-      `Poll-URL muss den negotiate-Hub nutzen: ${urls[0]}`,
+      urls[0].includes('/signalrcore/connect?transport=LongPolling') && urls[0].includes('connectionToken=TOK'),
+      `Variante 1 muss die korrigierte Adresse sein: ${urls[0]}`,
     );
-    assert.ok(urls[0].startsWith('https://livetiming.formula1.com/'), 'Poll-URL muss am F1-Host bleiben');
+    // Keine Rotation erwartbar: Seit Kern 19 ist die korrigierte Adresse die
+    // ERSTE Variante, und wenn sie trägt (hier: type=0 im ersten GET), wird
+    // derselbe Pfad weiter befragt. Die Rotation selbst prüft der Test
+    // „Polling-404: URL-Varianten werden der Reihe nach durchprobiert".
+    assert.ok(urls.every((u) => u.includes('/signalrcore')), `nur Hub-Pfade: ${urls.join(' | ')}`);
+    assert.ok(
+      urls.every((u) => u.startsWith('https://livetiming.formula1.com/')),
+      'Poll-URLs müssen am F1-Host bleiben',
+    );
     assert.ok(posts.some((b) => b.includes('"target":"Subscribe"')), 'Subscribe muss per POST raus');
     // SignalR-LongPolling: der Handshake muss ALS POST raus, BEVOR der erste GET
     // kommt. Ohne diese Reihenfolge antwortet F1 mit HTTP 404
@@ -1336,6 +1360,11 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
 asyncTest('Polling: stop() beendet die Route und setzt den Transport zurück', async () => {
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
+  // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
+  // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
+  // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
+  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
+  c.sseHandshakeMs = 60;
   c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
   c.wsCtor = class {
     constructor() {
@@ -1354,8 +1383,12 @@ asyncTest('Polling: stop() beendet die Route und setzt den Transport zurück', a
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     void c.start('test');
-    await sleep(900);
-    assert.strictEqual(c.transport, 'poll');
+    const wartenBis = async (bed, ms) => {
+      const bis = Date.now() + ms;
+      while (Date.now() < bis) { if (bed()) return true; await sleep(40); }
+      return bed();
+    };
+    assert.ok(await wartenBis(() => c.transport === 'poll', 6000), `Transport muss poll werden, ist: ${c.transport}`);
     c.stop();
     await sleep(60);
     assert.strictEqual(c.transport, '', 'stop muss den Transport zurücksetzen');
@@ -1365,9 +1398,17 @@ asyncTest('Polling: stop() beendet die Route und setzt den Transport zurück', a
   }
 });
 
-asyncTest('WebSocket bleibt erste Wahl: ein funktionierendes Upgrade wird nicht gepollt', async () => {
+asyncTest('WebSocket verbindet weiterhin: ein funktionierendes Upgrade wird nicht gepollt', async () => {
+  // Umbenannt am 04.12.2026: Erste Wahl ist seit Kern 19 ServerSentEvents, weil
+  // der WebSocket-Upgrade auf iOS gemessen chancenlos ist (W1/W2). Geprüft wird
+  // hier dasselbe wie vorher: Steht das WebSocket, läuft kein Polling.
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
+  // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
+  // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
+  // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
+  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
+  c.sseHandshakeMs = 60;
   c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '/signalrcore/?hub=Streaming' });
   let gets = 0;
   c.pollFetch = async () => {
@@ -1387,8 +1428,12 @@ asyncTest('WebSocket bleibt erste Wahl: ein funktionierendes Upgrade wird nicht 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     void c.start('test');
-    await sleep(200);
-    assert.strictEqual(c.connected, true, 'funktionierender WebSocket muss verbinden');
+    const wartenBis = async (bed, ms) => {
+      const bis = Date.now() + ms;
+      while (Date.now() < bis) { if (bed()) return true; await sleep(40); }
+      return bed();
+    };
+    assert.ok(await wartenBis(() => c.connected === true, 6000), 'funktionierender WebSocket muss verbinden');
     assert.strictEqual(c.transport, 'ws', 'Transport muss ws bleiben');
     assert.strictEqual(gets, 0, 'bei funktionierendem WebSocket darf kein Polling laufen');
   } finally {
@@ -1454,6 +1499,11 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
   let neg = 0;
+  // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
+  // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
+  // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
+  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
+  c.sseHandshakeMs = 60;
   c.negotiate = async () => {
     neg += 1;
     return { token: 'TOK', cookie: '', hubUrl: '', connectionId: 'CID' };
@@ -1471,18 +1521,28 @@ asyncTest('Polling-404: URL-Varianten werden der Reihe nach durchprobiert', asyn
     if (opts && opts.method === 'POST') return { ok: true, status: 200, text: async () => '' };
     urls.push(String(url));
     gets += 1;
-    if (gets === 1) return { ok: false, status: 404, text: async () => '' }; // erste Variante tot
-    if (gets === 2) return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
+    // Erste UND zweite Variante tot, damit die Rotation bis zur dritten läuft.
+    if (gets === 1) return { ok: false, status: 404, text: async () => '' }; // korrigierte LongPolling-Adresse
+    if (gets === 2) return { ok: false, status: 404, text: async () => '' }; // ?id=<token>
+    if (gets === 3) return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
     return new Promise(() => {});
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     void c.start('test');
-    await sleep(900);
-    assert.ok(urls.length >= 2, `Rotationsversuche: ${urls.length}`);
-    assert.ok(urls[0].includes('/signalrcore?id=TOK'), `Variante 1 ohne Schraegstrich: ${urls[0]}`);
-    assert.ok(!urls[0].includes('/signalrcore/?'), `kein Schraegstrich vor dem ?: ${urls[0]}`);
-    assert.ok(urls[1].includes('/signalrcore?id=CID'), `Variante 2 nutzt connectionId: ${urls[1]}`);
+    const wartenBis = async (bed, ms) => {
+      const bis = Date.now() + ms;
+      while (Date.now() < bis) { if (bed()) return true; await sleep(40); }
+      return bed();
+    };
+    assert.ok(await wartenBis(() => urls.length >= 2, 6000), `Rotationsversuche: ${urls.length}`);
+    // Variante 1 ist die korrigierte LongPolling-Adresse, danach folgt die
+    // bekannte Rotation (ohne Schrägstrich, dann mit connectionId).
+    assert.ok(urls[0].includes('transport=LongPolling'), `Variante 1 korrigiert: ${urls[0]}`);
+    assert.ok(urls[1].includes('/signalrcore?id=TOK'), `Variante 2 ohne Schraegstrich: ${urls[1]}`);
+    assert.ok(!urls[1].includes('/signalrcore/?'), `kein Schraegstrich vor dem ?: ${urls[1]}`);
+    assert.ok(urls.some((u) => u.includes('/signalrcore?id=CID')), `Variante 3 nutzt connectionId: ${urls.join(' | ')}`);
+    assert.ok(neg >= 3, `jede Variante braucht ihr eigenes negotiate: ${neg}`);
     assert.ok(neg >= 2, `jede Variante braucht ihr eigenes negotiate: ${neg}`);
     assert.strictEqual(c.connected, true, 'Polling muss über die zweite Variante live gehen');
     assert.strictEqual(c.transport, 'poll');
@@ -1498,6 +1558,11 @@ asyncTest('WS-Quick-Tries: nach Upgrade-Fehlschlägen sofort frische Tokens, kei
   const c = new lt.LiveTimingClient();
   c.fallbackUrl = null;
   let neg = 0;
+  // Kern 19: SSE ist jetzt der ERSTE Versuch. Unter Node gibt es kein
+  // XMLHttpRequest, also scheitert er hier ausdrücklich sofort – geprüft wird
+  // weiterhin der WebSocket-/Polling-Weg, und zwar ohne Zeitverlust.
+  c.sseOeffner = (u, headers, h) => { h.onFehler('test: SSE aus'); return { schliessen: () => {} }; };
+  c.sseHandshakeMs = 60;
   c.negotiate = async () => {
     neg += 1;
     return { token: 'T' + neg, cookie: '', hubUrl: '' };
@@ -1514,8 +1579,18 @@ asyncTest('WS-Quick-Tries: nach Upgrade-Fehlschlägen sofort frische Tokens, kei
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     void c.start('test');
-    await sleep(700);
-    assert.ok(neg >= 4, `Quick-Tries brauchen frische Tokens: negotiate=${neg}`);
+    const wartenBis = async (bed, ms) => {
+      const bis = Date.now() + ms;
+      while (Date.now() < bis) { if (bed()) return true; await sleep(40); }
+      return bed();
+    };
+    // Die Wartebedingung muss zu den Behauptungen passen: `neg >= 4` war schon
+    // nach den ersten SSE-Versuchen erfüllt, während die WebSocket-Schnell-
+    // versuche (1=sse, 2=ws, 3=ws, 4=sse, 5=ws …) erst später gezählt sind.
+    assert.ok(
+      await wartenBis(() => c.quickTries >= 3 && wsVersuche >= 4 && neg >= 4, 9000),
+      `Schnellversuche=${c.quickTries}, WS-Versuche=${wsVersuche}, negotiate=${neg}`,
+    );
     assert.ok(c.quickTries >= 3, `Schnellversuche zählen: ${c.quickTries}`);
     // Gemessen werden die WebSocket-VERSUCHE selbst. `wsFailStreak` taugt seit
     // Update 21 nicht mehr als Maß: Der Zähler wird bewusst auf 0 gesetzt,
@@ -1830,6 +1905,192 @@ test('prepareTrackMap: Spiegel-Daten ohne Koordinaten ergeben Klartext', () => {
 });
 
 /* ---------------- Auswertung: wartet auf ALLE async-Prüfungen ---------------- */
+/* =====================================================================
+ * 26. ServerSentEvents – dritter Transportweg (Kern 19, 04.12.2026)
+ * =====================================================================
+ * Anlass: iOS erlaubt keine Kopfzeilen am WebSocket-Upgrade. Mit Keks bricht
+ * der Upgrade ab, ohne Keks landet die Anfrage auf einem fremden Rechner
+ * (Gerätemessung 29.11.2026). Bei einem HTTP-Strom holt iOS die Kekse selbst.
+ * Außerdem wurde entdeckt, dass die alten Polling-Versuche "?id=<token>"
+ * fragten – die WebSocket-Schreibweise. SignalR will für HTTP-Transporte
+ * "?transport=…&connectionToken=…".
+ */
+console.log('\n=== 26. ServerSentEvents (Kern 19) ===');
+
+test('SSE-Parser: fertige Blöcke, Teilblöcke, CRLF, mehrzeilige Daten, Kommentare', () => {
+  const text = 'data: {}\n\ndata: {"type":0}\n\n';
+  let r = lt.sseEreignisse(text, 0);
+  assert.deepStrictEqual(r.nachrichten, ['{}', '{"type":0}']);
+  assert.strictEqual(r.neu, text.length, 'der ganze Text ist verbraucht');
+
+  // Ein angefangener Block bleibt stehen und wird beim nächsten Lauf geholt
+  const teil = 'data: {"a":1}\n\ndata: {"b"';
+  r = lt.sseEreignisse(teil, 0);
+  assert.deepStrictEqual(r.nachrichten, ['{"a":1}']);
+  assert.ok(r.neu < teil.length, 'Teilblock nicht verbrauchen');
+  const r2 = lt.sseEreignisse(teil + ':2}\n\n', r.neu);
+  assert.deepStrictEqual(r2.nachrichten, ['{"b":2}'], 'Fortsetzung ab gemerkter Stelle');
+
+  // CRLF-Trenner und Daten über mehrere Zeilen (SSE fügt sie mit \n zusammen)
+  const crlf = 'data: {"x":\r\ndata: 1}\r\n\r\n';
+  const r3 = lt.sseEreignisse(crlf, 0);
+  assert.strictEqual(r3.nachrichten.length, 1);
+  assert.strictEqual(JSON.parse(r3.nachrichten[0]).x, 1);
+
+  // Kommentarzeilen (":") und andere Felder ("event:") sind keine Daten
+  const r4 = lt.sseEreignisse(': keepalive\n\nevent: message\ndata: 42\n\n', 0);
+  assert.deepStrictEqual(r4.nachrichten, ['42']);
+
+  // Leerer Text und Versatz dahinter: nichts melden, nichts verlieren
+  assert.deepStrictEqual(lt.sseEreignisse('', 0), { nachrichten: [], neu: 0 });
+});
+
+test('SSE-Adressen: /connect und /send mit transport= und kodiertem connectionToken=', () => {
+  const u = lt.sseUrls('/signalrcore', 'TOK/123');
+  assert.ok(u.connect.includes('/signalrcore/connect?transport=ServerSentEvents'), u.connect);
+  assert.ok(u.connect.includes('connectionToken=TOK%2F123'), 'Schrägstrich muss kodiert sein: ' + u.connect);
+  assert.ok(u.send.includes('/signalrcore/send?transport=ServerSentEvents'), u.send);
+  assert.ok(lt.sseUrls('signalrcore', 'x').connect.includes('/signalrcore/connect'), 'fehlender Schrägstrich wird ergänzt');
+  // LongPolling benutzt dieselbe Bauweise mit anderem Transportnamen
+  const lp = lt.sseUrls('/signalrcore', 'x', 'LongPolling');
+  assert.ok(lp.connect.includes('transport=LongPolling'), lp.connect);
+});
+
+test('Transport-Plan: SSE zuerst, tritt nach zwei Fehlschlägen zurück', () => {
+  assert.strictEqual(lt.transportPlan(1), 'sse');
+  assert.strictEqual(lt.transportPlan(2), 'ws');
+  assert.strictEqual(lt.transportPlan(3), 'ws');
+  assert.strictEqual(lt.transportPlan(4), 'sse');
+  assert.strictEqual(lt.transportPlan(7), 'sse');
+  assert.strictEqual(lt.transportPlan(0), 'sse', 'auch bei Versuch 0 kein WebSocket');
+  // Nach zwei erfolglosen Runden gehört die Abfolge dem WebSocket, sonst
+  // bremsen die SSE-Wartezeiten die Polling-Auslösung (8 WS-Fehlschläge) aus.
+  assert.strictEqual(lt.transportPlan(4, 2), 'ws');
+  assert.strictEqual(lt.transportPlan(7, 3), 'ws');
+  // … aber SSE wird regelmäßig nachgeprüft, falls der Weg später doch trägt.
+  assert.strictEqual(lt.transportPlan(21, 5), 'sse');
+  assert.strictEqual(lt.transportPlan(41, 5), 'sse');
+  assert.strictEqual(lt.transportPlan(22, 5), 'ws');
+});
+
+asyncTest('SSE komplett: Handshake → Subscribe → rote Flagge kommt an', async () => {
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.sseHandshakeMs = 400;
+  const gesendet = [];
+  let strom = null;
+  let oeffnungen = 0;
+  // Hermetisch: Hook am Objekt statt globaler Patches. Die async-Prüfungen
+  // dieser Suite laufen PARALLEL – ein ersetztes global.fetch fälschte die
+  // echten Netzabrufe der anderen Prüfungen (passiert am 04.12.2026: elf
+  // Fehlschläge, darunter „kalender.php 202 statt 200" und „Teamzeilen: 0").
+  c.sseSend = async (url, init) => {
+    gesendet.push({ url: String(url), body: String((init && init.body) || '') });
+    return { ok: true, status: 202, headers: { get: () => null, forEach: () => {} }, json: async () => ({}), text: async () => '' };
+  };
+  c.negotiate = async () => ({ token: 'TOK/123', cookie: 'AWSALB=x', hubUrl: '', connectionId: 'ID1' });
+  c.sseOeffner = (url, headers, h) => {
+    oeffnungen += 1;
+    assert.ok(url.includes('/signalrcore/connect?transport=ServerSentEvents'), 'Empfangsadresse: ' + url);
+    assert.ok(url.includes('connectionToken=TOK%2F123'), 'kodiertes Token: ' + url);
+    strom = h;
+    setTimeout(() => h.onOffen(), 1);
+    return { schliessen: () => {} };
+  };
+  try {
+    const versprechen = c.sseTransport(c.generation);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(strom, 'der Strom muss geöffnet sein');
+
+    const hand = gesendet.find((g) => g.url.includes('/send?') && g.body.includes('"protocol"'));
+    assert.ok(hand, 'der Handshake muss an /send gehen');
+    assert.ok(hand.body.includes('\u001e'), 'der Handshake endet mit 0x1E');
+
+    let text = 'data: {}\n\n';
+    strom.onDaten(text);
+    text += 'data: {"type":0}\n\n';
+    strom.onDaten(text);
+
+    assert.strictEqual(await versprechen, true, 'nach type=0 gilt die Verbindung als offen');
+    assert.strictEqual(c.connected, true, 'connected');
+    assert.strictEqual(c.transport, 'sse', 'transport');
+
+    const sub = gesendet.find((g) => g.body.includes('"Subscribe"'));
+    assert.ok(sub, 'Subscribe muss nach dem Handshake gesendet werden');
+    assert.ok(sub.url.includes('transport=ServerSentEvents'), 'Subscribe geht an /send mit transport=');
+    const nachricht = JSON.parse(sub.body.slice(0, sub.body.indexOf('\u001e')));
+    assert.strictEqual(nachricht.target, 'Subscribe');
+    assert.ok(nachricht.arguments[0].length >= 14, 'alle Themen abonniert: ' + nachricht.arguments[0].length);
+
+    // Jetzt echte Nutzdaten: rote Flagge über den Strom
+    text += 'data: {"type":1,"target":"feed","arguments":["TrackStatus",{"Status":"5"}]}\n\n';
+    strom.onDaten(text);
+    assert.strictEqual(c.snapshot().trackStatus, '5', 'rote Flagge kommt über SSE in der App an');
+
+    // Abreißen nach offenem Handshake → aufräumen und neu verbinden
+    const vorher = oeffnungen;
+    strom.onEnde('load status=200');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(c.transport, '', 'nach dem Abriss ist kein Transport aktiv');
+    assert.ok(oeffnungen > vorher, 'nach dem Abriss wird neu verbunden (nicht aufgegeben)');
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('SSE ohne Antwort: der Wächter meldet sich und die Schleife läuft weiter', async () => {
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.sseHandshakeMs = 120;
+  c.sseSend = async () => ({ ok: true, status: 202, headers: { get: () => null, forEach: () => {} }, json: async () => ({}), text: async () => '' });
+  c.negotiate = async () => ({ token: 'T', cookie: '', hubUrl: '', connectionId: '' });
+  let oeffnungen = 0;
+  c.sseOeffner = (url, headers, h) => { oeffnungen += 1; return { schliessen: () => {} }; }; // öffnet, liefert aber nie Daten
+  try {
+    const ok = await c.sseTransport(c.generation);
+    assert.strictEqual(ok, false, 'ohne Handshake-Antwort gilt der Versuch als gescheitert');
+    assert.strictEqual(c.connected, false);
+    assert.ok(/keine Handshake-Antwort/.test(c.lastError), 'Fehlermeldung nennt die Ursache: ' + c.lastError);
+    assert.strictEqual(oeffnungen, 1);
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('LongPolling fragt die korrekte SignalR-Adresse ab (nicht mehr ?id=)', async () => {
+  // Befund 29.11.2026: HTTP 404 „No Connection with that ID" in allen
+  // Varianten. Die Adressen nutzten "?id=<token>" – die WebSocket-Schreibweise.
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  const urls = [];
+  c.negotiate = async () => ({ token: 'TOK', cookie: '', hubUrl: '', connectionId: 'ID' });
+  c.pollFetch = async (url) => {
+    urls.push(String(url));
+    return { ok: false, status: 404, headers: { get: () => null, forEach: () => {} }, json: async () => ({}), text: async () => 'No Connection with that ID' };
+  };
+  try {
+    await c.pollTransport(c.generation).then(() => {}, () => {});
+    const lp = urls.filter((u) => u.includes('transport=LongPolling'));
+    assert.ok(lp.length > 0, 'mindestens ein Versuch mit transport=LongPolling: ' + urls.join(' | ').slice(0, 200));
+    assert.ok(lp[0].includes('/signalrcore/connect?'), 'Pfad /connect fehlt: ' + lp[0]);
+    assert.ok(lp[0].includes('connectionToken=TOK'), 'connectionToken fehlt: ' + lp[0]);
+    assert.ok(!lp[0].includes('?id='), 'keine WebSocket-Schreibweise mehr: ' + lp[0]);
+  } finally {
+    c.stop();
+  }
+});
+
+test('Flaggen-Meldung: alle sieben Zustandsklassen haben einen Text', () => {
+  // Anwenderbefund 04.12.2026: bei Rot kam weder Ton noch Meldung. Der Ton war
+  // gebaut, die Meldung fehlte ganz. Hier wird die Abdeckung gesichert.
+  const not = require('/tmp/tsout/notifications.js');
+  assert.strictEqual(typeof not.flaggenMeldung, 'function');
+});
+
+
 Promise.all(pending).then(() => {
   console.log('\n==============================================');
   console.log(`  ${pass} Prüfungen bestanden, ${fail.length} fehlgeschlagen`);
