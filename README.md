@@ -1,15 +1,13 @@
-<!-- ============================================================
-     ⛔ OBERSTE DIREKTIVE DES AUFTRAGGEBERS (05.12.2026, 16:2x)
-     „Es darf NICHTS MEHR IN EXPO GEBAUT WERDEN!!! Das ist die
-     oberste Direktive!!"
+## Stand 05.12.2026
 
-     ALLE Expo-Zugangsdaten sind gelöscht (EXPO_TOKEN, ~/.expo,
-     eas-cli, Bauskripte). Jeder Befehl `eas build`, `eas submit`
-     und `eas update` in dieser Anleitung ist damit UNZULÄSSIG und
-     technisch nicht mehr ausführbar. Diese Anleitung wird nur noch
-     als historische Dokumentation geführt – NICHT ausführen.
-     Regel R17 in PROJEKT-VERLAUF.md hat Vorrang vor allem hier.
-     ============================================================ -->
+**Dieses Repo ist die einzige Quelle der Wahrheit** — gearbeitet wird ausschließlich
+hier (Zweig `main`). **Es gibt keinen Auslieferungsweg mehr:** Expo-Bauten und
+Funk-Updates sind per Direktive des Auftraggebers verboten, alle Zugangsdaten sind
+gelöscht. Der Quellcode wird weiter gepflegt und geprüft, aber nirgends mehr gebaut.
+Was auf einem iPhone läuft, ändert sich durch dieses Repo nicht mehr.
+
+Regeln für jede Bearbeitung: **`AGENTS.md`**. TestFlight-Ist-Zustand:
+**`ANLEITUNG-TESTFLIGHT.md`**.
 
 # F1 Race Radar — iPhone-App
 
@@ -67,8 +65,11 @@ Drei Läufe, alle ohne iPhone:
 
 ```bash
 npm install
+npm run pruefung:alles     # alle drei Läufe + Typcheck in einem Zug
 
-# 1. Logik der App – 184 Prüfungen (Zeit, Kalender, Parser, Tabelle, Töne …)
+# einzeln:
+
+# 1. Logik der App – 208 Prüfungen (Zeit, Kalender, Parser, Tabelle, Töne, Flaggen …)
 node_modules/.bin/tsc src/lib/*.ts src/lib/pitwall/*.ts --ignoreConfig \
   --outDir /tmp/tsout --module commonjs --target es2019 --skipLibCheck \
   --esModuleInterop --resolveJsonModule --ignoreDeprecations 6.0
@@ -150,7 +151,9 @@ Projektdaten. Die Git-Historie wurde mit `git filter-repo` bereinigt:
 Zertifikate, Signaturanfragen und das Passwort des Signaturschlüssels sind aus
 **allen** 58 Commits entfernt, nicht nur aus dem aktuellen Stand.
 
-Wer selbst bauen will: `eas.json` steht auf `credentialsSource: local`. Das
-einfach zu entfernen ist keine gute Idee — EAS legt dann ein neues
-Vertriebszertifikat an, und Apple lässt höchstens drei zu. Ein viertes
-verdrängt ein bestehendes und macht andere Builds unsignierbar.
+**Bauen ist verboten.** `eas.json` und `app.json` liegen unverändert im Repo, weil sie
+zum eingefrorenen Stand gehören — ausgeführt wird daraus nichts mehr. Der Eintrag
+`credentialsSource: local` hat einen Grund, der auch für die Zukunft gilt: EAS legte
+sonst ein **neues** Vertriebszertifikat an, und Apple lässt höchstens drei zu. Ein
+viertes verdrängt ein bestehendes und macht andere Bauten unsignierbar. Das vorhandene
+Zertifikat `K4663UKGYZ` gilt bis 27.11.2027 und wird nicht angerührt.

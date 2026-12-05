@@ -28,7 +28,13 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "typcheck": "tsc --noEmit",
+    "pruefung:bau": "rm -rf /tmp/tsout && tsc src/lib/*.ts src/lib/pitwall/*.ts --ignoreConfig --outDir /tmp/tsout --module commonjs --target es2019 --skipLibCheck --esModuleInterop --resolveJsonModule --ignoreDeprecations 6.0",
+    "pruefung": "npm run pruefung:bau && NODE_PATH=$PWD/node_modules node -e \"require('$PWD/test/logik-test.js');\"",
+    "pruefung:mock": "NODE_PATH=$PWD/node_modules node test/mock/lauf.js",
+    "pruefung:live": "NODE_PATH=$PWD/node_modules node test/live-echt.js",
+    "pruefung:alles": "npm run pruefung && npm run pruefung:mock && npm run pruefung:live && npm run typcheck"
   },
   "private": true
 }
