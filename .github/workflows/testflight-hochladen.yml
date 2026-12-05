@@ -1,0 +1,81 @@
+# TestFlight-Hochladen — läuft NUR auf manuellen Aufruf (workflow_dispatch).
+#
+# Warum dieser Umweg: Der Arbeitsbereich, in dem das Projekt betreut wird, ist
+# Linux. Dort fehlen `xcrun`, `altool`, `iTMSTransporter`, `xcodebuild` und
+# `codesign` (gemessen 05.12.2026), und die App-Store-Connect-API bietet KEINEN
+# Weg, eine IPA hochzuladen (`GET /v1/uploadOperations` -> 404 NOT_FOUND,
+# gemessen 05.12.2026). Ein macOS-Runner ist deshalb der einzige Weg, einen Bau
+# zu Apple zu bringen — und er liegt vollständig in GitHub (Regel R18).
+#
+# Es wird hier NICHTS gebaut. Geladen wird eine fertig signierte IPA über die
+# beim Aufruf mitzugebende Adresse. Benötigte Secrets (verschlüsselt, Repo-Settings):
+#   ASC_KEY_ID       Apple-Schluessel-ID (10 Zeichen)
+#   ASC_ISSUER_ID    Apple-Aussteller-ID (36 Zeichen)
+#   ASC_API_KEY_B64  Inhalt von AuthKey_<ID>.p8, base64-kodiert
+#
+name: TestFlight hochladen
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: 'Adresse der fertig signierten IPA (steht in den privaten Projektdaten, bewusst nicht hier)'
+        required: true
+      erwartet_bau:
+        description: 'Erwartete Bau-Nummer (CFBundleVersion), z. B. 15'
+        required: true
+
+jobs:
+  hochladen:
+    runs-on: macos-latest
+    steps:
+      - name: IPA laden
+        run: |
+          set -euo pipefail
+          curl -L --fail --max-time 900 -o /tmp/app.ipa "${{ inputs.ipa_url }}"
+          ls -l /tmp/app.ipa
+          test "$(stat -f%z /tmp/app.ipa)" -gt 5000000
+
+      - name: IPA prüfen, bevor Apple sie sieht
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/pruef && mkdir -p /tmp/pruef
+          unzip -q /tmp/app.ipa -d /tmp/pruef
+          APP=$(find /tmp/pruef/Payload -maxdepth 1 -name '*.app' | head -1)
+          echo "App-Bündel: $APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          BAU=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          echo "Bau-Nummer: $BAU | Version: $VERSION"
+          test "$BAU" = "${{ inputs.erwartet_bau }}" || { echo "FALSCHE BAU-NUMMER"; exit 1; }
+          test -f "$APP/embedded.mobileprovision" || { echo "KEIN SIGNATURPROFIL"; exit 1; }
+          test -f "$APP/_CodeSignature/CodeResources" || { echo "KEINE SIGNATUR"; exit 1; }
+
+      - name: Apple-Schluessel bereitlegen
+        run: |
+          set -euo pipefail
+          mkdir -p ~/private_keys
+          echo "${{ secrets.ASC_API_KEY_B64 }}" | base64 -D > "$HOME/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8"
+          chmod 600 "$HOME/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8"
+
+      - name: Hochladen (iTMSTransporter, sonst altool)
+        run: |
+          set -uo pipefail
+          KEY="${{ secrets.ASC_KEY_ID }}"
+          ISS="${{ secrets.ASC_ISSUER_ID }}"
+          if [ -x /Applications/Transporter.app/Contents/itms/bin/iTMSTransporter ]; then
+            ITMS=/Applications/Transporter.app/Contents/itms/bin/iTMSTransporter
+          else
+            echo "Transporter wird installiert..."
+            brew install --cask transporter >/dev/null 2>&1 || true
+            ITMS=/Applications/Transporter.app/Contents/itms/bin/iTMSTransporter
+          fi
+          if [ -x "$ITMS" ]; then
+            "$ITMS" -m upload -assetFile /tmp/app.ipa -apiKey "$KEY" -apiIssuer "$ISS" && exit 0
+            echo "iTMSTransporter fehlgeschlagen — altool wird versucht"
+          fi
+          xcrun altool --upload-app -f /tmp/app.ipa -t ios --apiKey "$KEY" --apiIssuer "$ISS"
+
+      - name: Schluessel vernichten (immer)
+        if: always()
+        run: rm -rf ~/private_keys /tmp/app.ipa /tmp/pruef
