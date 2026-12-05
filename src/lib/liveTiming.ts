@@ -70,6 +70,21 @@ const WS_KOPF_STUFEN = [
 const POLL_MAX_RUNDEN = 2;
 const USER_AGENT = 'BestHTTP';
 const ORIGIN = 'https://livetiming.formula1.com';
+
+/**
+ * Echo-Dienst fuer die Kopfzeilen-Selbstauskunft (U28, 05.12.2026).
+ *
+ * Hintergrund: `setRequestHeader()` wirft auf iOS NICHT, wenn eine Kopfzeile
+ * verworfen wird – `abgelehnt=[]` beweist also gar nichts. Die native Schicht
+ * (NSURLSession) ersetzt insbesondere `User-Agent` durch ihre eigene Kennung
+ * und laesst `Origin` je nach Bauart ganz weg. Ob eine Kopfzeile wirklich ueber
+ * die Leitung geht, laesst sich nur messen, indem man sie einem Dienst schickt,
+ * der sie zurueckspiegelt. Von der Sandbox aus geprueft erreichbar (HTTP 200).
+ */
+const ECHO_URL = 'https://httpbingo.org/headers';
+
+/** Welche Antwortkopfzeilen-Werte gelesen werden duerfen (keine Kekse!). */
+const ANTWORTKOPF_WERTE = ['www-authenticate', 'access-control-allow-origin'];
 /** Sticky-Cookies des AWS Load Balancers – ohne sie: HTTP 404 beim Upgrade. */
 const STICKY_COOKIES = ['AWSALBCORS', 'AWSALB', 'AWSALBTG', 'AWSALBTGAMS'];
 /** Wie lange ein einzelner Long-Poll-GET höchstens hängen darf, bevor neu gefragt wird. */
@@ -709,6 +724,21 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
       return '?';
     }
   };
+  // U28: Von zwei Kopfzeilen wird auch der WERT gelesen – `www-authenticate`
+  // nennt das erwartete Zugangsverfahren, `access-control-allow-origin` sagt,
+  // ob die Randstufe unseren Ursprung ueberhaupt anerkennt. Beides sind keine
+  // persoenlichen Daten. Kekse bleiben grundsaetzlich beim Namen.
+  const antwortWerte = () =>
+    ANTWORTKOPF_WERTE.map((n) => {
+      try {
+        const w = String(xhr.getResponseHeader(n) ?? '').replace(/\s+/g, ' ').trim();
+        return w ? n + '=' + w.slice(0, 60) : '';
+      } catch {
+        return '';
+      }
+    })
+      .filter(Boolean)
+      .join(';');
   const antwortText = () => {
     try {
       return String(xhr.responseText ?? '').replace(/\s+/g, ' ').trim().slice(0, 150);
@@ -753,7 +783,7 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
           erledigt = true;
           setTimeout(() => {
             h.onEnde(
-              `load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}]`,
+              `load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}] aw=[${antwortWerte()}]`,
             );
             try { xhr.abort(); } catch { /* ignorieren */ }
           }, 400);
@@ -765,7 +795,7 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
         if (erledigt) return;
         erledigt = true;
         h.onDaten(String(xhr.responseText ?? ''));
-        h.onEnde(`load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}]`);
+        h.onEnde(`load status=${xhr.status} antwort=[${antwortText()}] akopf=[${antwortKopf()}] aw=[${antwortWerte()}]`);
       };
       xhr.onerror = () => {
         // U27: Nach dem absichtlichen Abbruch einer Ablehnung feuert `onerror`.
@@ -810,17 +840,33 @@ export const xhrStream: SseOeffner = (url, headers, h) => {
  *
  * `cookie` steht zuerst, weil es die wahrscheinlichste Ursache trifft.
  */
-const SSE_KOPF_STUFEN = [
+type SseKopfStufe = {
+  readonly name: string;
+  readonly felder: readonly string[];
+  /** 'browser' = browserartige Kennung statt `USER_AGENT` (BestHTTP). */
+  readonly agent?: 'browser';
+};
+
+/** Browserartige Kennung fuer die Messstufe 'browser' (U28). */
+const BROWSER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+const SSE_KOPF_STUFEN: readonly SseKopfStufe[] = [
   { name: 'cookie', felder: ['Cookie'] },
   { name: 'agentcookie', felder: ['User-Agent', 'Cookie'] },
   { name: 'alle', felder: ['User-Agent', 'Origin', 'Cookie'] },
   { name: 'agentorigin', felder: ['User-Agent', 'Origin'] },
   { name: 'origin', felder: ['Origin'] },
   { name: 'keine', felder: [] },
-  // U26: SignalR verlangt zu SSE `Accept: text/event-stream`. Wenn der Server
-  // genau diese Kopfzeile nicht mag, ist sie der einzige Unterschied zwischen
-  // den sechs Stufen oben. Gemessen wird beides.
-  { name: 'keineaccept', felder: ['keineaccept'] },
+  // U28: ersetzt die Stufe 'keineaccept'. Die hat am 05.12.2026 geliefert
+  // (401 mit `www-authenticate` und `x-amz-cf-*` in der Antwort) und braucht
+  // keinen Platz mehr. Dafuer kommt die Kennungs-Messung: Die App schickt sonst
+  // `User-Agent: BestHTTP` – die Kennung einer Unity-Bibliothek, kein Browser.
+  // Solche Kennungen filtern WAFs gern, und `www-authenticate` in der 401 deutet
+  // auf eine Zugangskontrolle an der Randstufe. Die Matrix bleibt bei SIEBEN
+  // Stufen: Eine achte liess die Zeitgrenzen der Pruefungen fallen (eigener
+  // Fehler am 05.12.2026, 6 Fehlschlaege).
+  { name: 'browser', felder: ['User-Agent', 'Origin', 'Cookie'], agent: 'browser' },
 ] as const;
 
 /**
@@ -925,6 +971,12 @@ export class LiveTimingClient {
   backupFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
   /** Nur für Tests: alternatives fetch für das Polling (sonst requestWithTimeout). */
   pollFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
+  /**
+   * Haken fuer die Kopfzeilen-Selbstauskunft (U28). Bewusst GETRENNT von
+   * `pollFetch`: Die Sonde darf die aufgezeichneten Polling-Abrufe nicht
+   * verunreinigen. `null` = es steht kein Abrufweg bereit, die Sonde bleibt still.
+   */
+  echoFetch: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
   /** SSE: offener Strom, eigener Ping-Timer und Test-Hook fuer den Oeffner. */
   sseStrom: { schliessen(): void } | null = null;
   ssePingTimer: any = null;
@@ -933,6 +985,13 @@ export class LiveTimingClient {
   sseFailStreak = 0;
   /** Laufende Nummer der Kopfzeilen-Stufe (Matrix) und ihr Name für die Diagnose. */
   sseVersuch = 0;
+  
+  /**
+   * Wurde die Kopfzeilen-Selbstauskunft schon geholt? Genau einmal je App-Start:
+   * Sie ist ein Messwert, kein Verbindungsweg, und soll den Echo-Dienst nicht
+   * belasten (U28, 05.12.2026).
+   */
+  private echoGetestet = false;
   sseKopfName = '';
   /**
    * Schnelldurchlauf der Matrix: eine Stufe pro Versuch ohne Wartezeit, bis
@@ -1184,6 +1243,57 @@ export class LiveTimingClient {
     this.fallbackTimer = null;
   }
 
+  /**
+   * Kopfzeilen-Selbstauskunft (U28, 05.12.2026).
+   *
+   * `setRequestHeader()` wirft auf iOS NICHT, wenn eine Kopfzeile verworfen wird –
+   * `abgelehnt=[]` in der Diagnose beweist also gar nichts. Die native Schicht
+   * ersetzt insbesondere `User-Agent` durch ihre eigene Kennung und laesst `Origin`
+   * je nach Bauart ganz weg. Darum wurden am 04./05.12. sechs Kopfzeilen-Stufen
+   * gemessen, ohne dass klar war, ob ueberhaupt eine davon angekommen ist.
+   *
+   * Ein Echo-Dienst spiegelt die empfangenen Kopfzeilen zurueck. Verglichen wird
+   * mit demselben `fetch`, das auch `negotiate()` benutzt – die Probe sagt also
+   * aus, was DIESES Geraet in DIESER App wirklich sendet.
+   *
+   * Laeuft genau einmal je App-Start und darf die Verbindung nie stoeren.
+   */
+  private async echoProbe(gen: number): Promise<void> {
+    if (this.echoGetestet || this.stopRequested || gen !== this.generation) return;
+    this.echoGetestet = true;
+    // EIGENER Haken, nicht `pollFetch`: Die Polling-Pruefungen zeichnen jeden
+    // Abruf ueber `pollFetch` auf, und die Sonde haette ihnen zwei Eintraege auf
+    // einen Echo-Dienst untergemischt (6 Fehlschlaege am 05.12.2026). Ohne Haken
+    // und ohne globales `fetch` (Pruefungen laufen unter Node) bleibt die Sonde
+    // still – am Geraet ist `fetch` vorhanden, dort laeuft sie.
+    const req = this.echoFetch ?? (typeof fetch === 'function' ? requestWithTimeout : null);
+    if (!req) {
+      this.diag('echo-uebersprungen: kein Abrufweg verfuegbar', true);
+      return;
+    }
+    for (const [name, kopf] of [
+      ['BestHTTP', { 'User-Agent': USER_AGENT, Origin: ORIGIN }],
+      ['browser', { 'User-Agent': BROWSER_AGENT, Origin: ORIGIN }],
+    ] as const) {
+      if (this.stopRequested || gen !== this.generation) return;
+      try {
+        const r = await req(ECHO_URL, { method: 'GET', headers: { ...kopf } }, 8000);
+        const roh = String(await r.text());
+        const hole = (feld: string) => {
+          const m = new RegExp('"' + feld + '":\\s*\\[\\s*"([^"]*)"', 'i').exec(roh);
+          return m ? m[1] : 'fehlt';
+        };
+        this.diag(
+          `echo: gesendet=${name} http=${r.status} erhalten-agent=[${hole('user-agent').slice(0, 60)}] ` +
+            `erhalten-origin=[${hole('origin')}] erhalten-sonder=[${hole('x-probe')}]`,
+          true,
+        );
+      } catch (err: any) {
+        this.diag(`echo-ko: ${name} ${String(err?.message ?? err).slice(0, 70)}`, true);
+      }
+    }
+  }
+  
   private async connectLoop(gen: number): Promise<void> {
     // Genau EINE Schleife pro Generation. Der Wächter lehnt einen hängenden
     // Upgrade ab und ruft danach ws.close() auf; das feuert onclose, dessen
@@ -1195,6 +1305,9 @@ export class LiveTimingClient {
       return;
     }
     this.connectLoopGen = gen;
+    // Kopfzeilen-Selbstauskunft einmal je App-Start, ohne die Verbindung zu
+    // blockieren: Sie laeuft parallel zum ersten Verbindungsversuch.
+    void this.echoProbe(gen);
     try {
     while (!this.stopRequested && gen === this.generation) {
       this.attempts += 1;
@@ -1404,14 +1517,17 @@ export class LiveTimingClient {
     for (const feld of stufe.felder) {
       if (feld === 'Cookie' && neg.cookie) kopf['Cookie'] = neg.cookie;
       else if (feld === 'Origin') kopf['Origin'] = ORIGIN;
-      else if (feld === 'User-Agent') kopf['User-Agent'] = USER_AGENT;
+      else if (feld === 'User-Agent')
+        kopf['User-Agent'] = stufe.agent === 'browser' ? BROWSER_AGENT : USER_AGENT;
       // 'keineaccept' ist eine Messstufe, keine Kopfzeile (siehe xhrStream).
       else if (feld === 'keineaccept') kopf['keineaccept'] = '1';
     }
     this.diag(
-      `sse-auf: kopf=${stufe.name}(${stufe.felder.length}) acc=${zugang.length} hub=${hub} tok=${
-        neg.token.length
-      } cookie=${neg.cookie ? neg.cookie.length : 0} pfad=/connect?transport=${SSE_TRANSPORT}`,
+      `sse-auf: kopf=${stufe.name}(${stufe.felder.length}) agent=${
+        stufe.agent === 'browser' ? 'browser' : 'BestHTTP'
+      } acc=${zugang.length} hub=${hub} tok=${neg.token.length} cookie=${
+        neg.cookie ? neg.cookie.length : 0
+      } pfad=/connect?transport=${SSE_TRANSPORT}`,
       true,
     );
 
@@ -1542,12 +1658,13 @@ export class LiveTimingClient {
               const status = m2 ? Number(m2[1]) : 0;
               const antwort = /antwort=\[([^\]]*)\]/.exec(auskunft)?.[1] ?? '';
               const akopf = /akopf=\[([^\]]*)\]/.exec(auskunft)?.[1] ?? '';
+              const aw = /aw=\[([^\]]*)\]/.exec(auskunft)?.[1] ?? '';
               // EINE Zeile für den ganzen Befund: Stufe, Status, Antworttext und die
               // Namen der Antwortkopfzeilen. WER ablehnt (Lastverteiler oder Hub),
               // steht im Antworttext. Drei getrennte Zeilen fielen dem Minutenbudget
               // von 40 Paketen zum Opfer.
               this.diag(
-              `sse-status-ko: kopf=${stufe.name} http=${status} antwort=[${antwort.slice(0, 90)}] akopf=[${akopf}]`,
+              `sse-status-ko: kopf=${stufe.name} http=${status} aw=[${aw}] antwort=[${antwort.slice(0, 60)}] akopf=[${akopf}]`,
               true,
               );
               scheitern(`SSE: HTTP ${status} (kopf=${stufe.name})`);

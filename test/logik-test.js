@@ -2162,6 +2162,87 @@ asyncTest('SSE-Ablehnung: der Antworttext kommt in EINER Diagnosezeile an', asyn
     c.stop('test');
   }
 });
+asyncTest('SSE-Ablehnung: die Werte von www-authenticate und allow-origin kommen an', async () => {
+  // U28 – U27 lieferte am Gerät 05.12.2026 erstmals die NAMEN der
+  // Antwortkopfzeilen und zeigte: bei der Stufe ohne Origin stehen
+  // `www-authenticate` UND `x-amz-cf-id`/`x-amz-cf-pop` dabei, bei der Stufe
+  // mit Origin dagegen `access-control-allow-*`. Die 401 kommt also von der
+  // CloudFront-Randstufe, und sie nennt ein erwartetes Zugangsverfahren.
+  // Die WERTE dieser beiden Zeilen sind keine persönlichen Daten – Kekse
+  // bleiben grundsätzlich beim Namen.
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.sseHandshakeMs = 5000;
+  c.negotiate = async () => ({ token: 'T', cookie: 'AWSALB=x', hubUrl: '', connectionId: '' });
+  c.sseSend = async () => ({ ok: true, status: 202, headers: { get: () => null, forEach: () => {} }, json: async () => ({}), text: async () => '' });
+  const notizen = [];
+  c.diag = (n) => { notizen.push(String(n)); };
+  c.sseOeffner = (url, headers, h) => {
+    setTimeout(() => {
+      h.onOffen('status=401 kopf=[Accept,Cookie] abgelehnt=[]');
+      h.onEnde('load status=401 antwort=[] akopf=[www-authenticate,server] aw=[www-authenticate=Bearer; access-control-allow-origin=*]');
+    }, 1);
+    return { schliessen: () => {} };
+  };
+  try {
+    void c.start('test');
+    const bis = Date.now() + 4000;
+    while (Date.now() < bis && !notizen.some((n) => n.includes('aw=['))) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    const zeile = notizen.find((n) => n.includes('aw=[')) || '';
+    assert.ok(zeile.startsWith('sse-status-ko:'), 'Befund gehört in die Statuszeile: ' + zeile);
+    assert.ok(zeile.includes('http=401'), 'Status: ' + zeile);
+    assert.ok(zeile.includes('www-authenticate=Bearer'), 'Wert muss lesbar sein: ' + zeile);
+    assert.ok(zeile.includes('kopf=cookie'), 'Stufe gehört dazu: ' + zeile);
+  } finally {
+    c.stop('test');
+  }
+});
+
+asyncTest('Kopfzeilen-Selbstauskunft: die Sonde meldet, was wirklich ankommt', async () => {
+  // U28 – der Kern des ganzen Tages: `setRequestHeader()` wirft auf iOS NICHT,
+  // wenn eine Kopfzeile verworfen wird. `abgelehnt=[]` beweist also nichts.
+  // Sechs Kopfzeilen-Stufen wurden gemessen, ohne dass klar war, ob überhaupt
+  // eine davon beim Server angekommen ist. Die Sonde schickt dieselben
+  // Kopfzeilen an einen Echo-Dienst und meldet, was dort empfangen wurde.
+  const c = new lt.LiveTimingClient();
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  const abrufe = [];
+  const notizen = [];
+  c.diag = (n) => { notizen.push(String(n)); };
+  c.echoFetch = async (url, init) => {
+    abrufe.push({ url, kopf: init.headers });
+    return {
+      status: 200,
+      text: async () => JSON.stringify({ headers: {
+        'User-Agent': ['Mozilla/5.0 (iPhone)'],
+        Origin: ['https://livetiming.formula1.com'],
+      } }),
+    };
+  };
+  c.negotiate = async () => { throw new Error('sonde zuerst'); };
+  try {
+    void c.start('test');
+    const bis = Date.now() + 4000;
+    while (Date.now() < bis && abrufe.length < 2) await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(abrufe.length, 2, 'zwei Messungen: BestHTTP und browser');
+    assert.ok(abrufe[0].url.includes('httpbingo'), 'Echo-Dienst: ' + abrufe[0].url);
+    assert.strictEqual(abrufe[0].kopf['User-Agent'], 'BestHTTP', 'erste Messung mit der App-Kennung');
+    assert.ok(abrufe[1].kopf['User-Agent'].includes('Mozilla'), 'zweite mit browserartiger Kennung');
+    assert.ok(abrufe[0].kopf['Origin'] === 'https://livetiming.formula1.com', 'Origin wird mitgegeben');
+    const zeile = notizen.find((n) => n.startsWith('echo:')) || '';
+    assert.ok(zeile.includes('erhalten-agent=[Mozilla/5.0 (iPhone)]'), 'was ankam, muss lesbar sein: ' + zeile);
+    assert.ok(zeile.includes('erhalten-origin=[https://livetiming.formula1.com]'), 'Origin-Vergleich: ' + zeile);
+    // Die Sonde darf die Polling-Aufzeichnung nicht verunreinigen.
+    assert.strictEqual(c.pollFetch, null, 'eigener Haken, nicht pollFetch');
+  } finally {
+    c.stop('test');
+  }
+});
+
 asyncTest('SSE-Matrix dreht durch alle sieben Stufen, ohne zu warten', async () => {
   const c = new lt.LiveTimingClient();
   c.stopRequested = false;
@@ -2183,7 +2264,7 @@ asyncTest('SSE-Matrix dreht durch alle sieben Stufen, ohne zu warten', async () 
     const dauer = Date.now() - anfang;
     assert.strictEqual(namen.length, 7, `alle sieben Stufen müssen drankommen: ${namen.join(' | ')}`);
     assert.ok(dauer < 8000, `die Matrix darf nicht in Wartezeiten ersticken: ${dauer} ms`);
-    assert.deepStrictEqual(namen, ['Cookie', 'Cookie+User-Agent', 'Cookie+Origin+User-Agent', 'Origin+User-Agent', 'Origin', 'keine', 'keineaccept']);
+    assert.deepStrictEqual(namen, ['Cookie', 'Cookie+User-Agent', 'Cookie+Origin+User-Agent', 'Origin+User-Agent', 'Origin', 'keine', 'Cookie+Origin+User-Agent']);
     assert.ok(c.sseFailStreak >= 7, `Fehlschläge zählen: ${c.sseFailStreak}`);
     assert.strictEqual(lt.transportPlan(4, c.sseFailStreak), 'ws', 'nach der vollen Matrix tritt SSE zurück');
   } finally {
