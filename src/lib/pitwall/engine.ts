@@ -361,6 +361,23 @@ export class PitwallEngine {
       authenticated: !!json.feed?.authenticated,
       error: json.feed?.error ?? '',
     };
+    // U29 (05.12.2026) – HIER LAG DER TON-BEFUND DES AUFTRAGGEBERS.
+    // `pendingFlagSounds` wurde ausschließlich im Direkt-Weg gefüllt (siehe
+    // `sync()`, „TON BEI JEDER ÄNDERUNG"). Dieser Backup-/Demo-Zweig setzte
+    // `current` einfach neu, ohne je einen Wechsel zu erkennen. Da das Gerät
+    // mangels Direktverbindung durchgehend im Backup läuft, kam NIE ein Ton
+    // und NIE eine Mitteilung – bei zwei Rot-Phasen (15:31, 15:35:42–15:38:00)
+    // und einer Gelb-Phase (15:33:17–15:34:23) während Q2 am 05.12.2026.
+    // Gemessen: 0 Flaggen-Beacons im Diagnose-Ring bei 300 Paketen.
+    const neuKlasse = String(base.session.flag?.cls || base.session.trackStatus?.cls || 'idle');
+    if (neuKlasse !== this.flagCls && neuKlasse !== 'idle') this.pendingFlagSounds.push(neuKlasse);
+    // Zeitstempel nur bei einem echten Wechsel setzen, sonst läuft jede
+    // Backup-Abfrage (3-s-Takt) als neuer Wechsel durch und die Zeitlinie
+    // wuerde mit Scheinphasen volllaufen.
+    if (neuKlasse !== this.flagCls) {
+      this.flagCls = neuKlasse;
+      this.flagFrom = Math.floor(Date.now() / 1000);
+    }
     this.backupState = base;
     this.current = base;
     this.emit();

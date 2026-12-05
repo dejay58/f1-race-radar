@@ -425,6 +425,43 @@ const fmt = require('/tmp/tsout/pitwall/format.js');
 const { PitwallEngine } = require('/tmp/tsout/pitwall/engine.js');
 const zlib = require('zlib');
 
+test('Backup-Weg: Flaggen-Ton kommt auch ohne Direktverbindung (U29)', () => {
+  // Der Mängelbefund des Auftraggebers vom 04.12.2026: „keine Pushnachricht
+  // bekommen oder auch keinen Sound, wo auf rote Flagge gewechselt wurde".
+  // Ursache, am 05.12.2026 live gemessen: `pendingFlagSounds` wurde NUR im
+  // Direkt-Weg gefüllt. Das Gerät läuft mangels Direktverbindung durchgehend
+  // im Backup, also kam nie ein Ton. Nachgestellt mit den echten Phasen aus
+  // Q2 in Abu Dhabi: rot 15:31, gelb 15:33:17–15:34:23, rot 15:35:42–15:38:00.
+  const { PitwallEngine } = require('/tmp/tsout/pitwall/engine.js');
+  const engine = new PitwallEngine();
+  const stand = (code, label, cls) => ({
+    now: new Date().toISOString(),
+    session: {
+      meeting: 'Abu Dhabi Grand Prix', type: 'Qualifying', status: 'Started',
+      statusDE: 'LÄUFT', qualiPart: 2, clockRemaining: 60,
+      trackStatus: { code, label, cls },
+      flag: { label, cls, active: cls !== 'green' },
+    },
+    drivers: [], weather: {}, weatherHist: [], raceControl: [], radio: [],
+    cars: [], trail: [], flagTimeline: [], schedule: {},
+    feed: { connected: true, state: 'verbunden', lastData: new Date().toISOString(), hasPosition: false },
+  });
+  // Schlange leeren, damit keine Altlasten aus anderen Prüfungen mitzählen
+  while (engine.consumeFlagSound()) { /* leeren */ }
+  engine.ingestSnapshot(stand('1', 'GRÜN — STRECKE FREI', 'green'), 'backup');
+  assert.strictEqual(engine.consumeFlagSound(), 'green', 'auch Grün gibt ein Signal (Anwenderwunsch: bei JEDER Änderung)');
+  engine.ingestSnapshot(stand('5', 'ROT — SITZUNG ABGEBROCHEN', 'red'), 'backup');
+  assert.strictEqual(engine.consumeFlagSound(), 'red', 'Rot im Backup muss tönen');
+  // Dieselbe Abfrage nochmal: kein zweites Signal, sonst tönt es alle 3 s
+  engine.ingestSnapshot(stand('5', 'ROT — SITZUNG ABGEBROCHEN', 'red'), 'backup');
+  assert.strictEqual(engine.consumeFlagSound(), null, 'kein Dauer-Tönen bei unverändertem Stand');
+  engine.ingestSnapshot(stand('2', 'GELB', 'yellow'), 'backup');
+  assert.strictEqual(engine.consumeFlagSound(), 'yellow', 'Gelb folgt auf Rot');
+  engine.ingestSnapshot(stand('1', 'GRÜN — STRECKE FREI', 'green'), 'backup');
+  assert.strictEqual(engine.consumeFlagSound(), 'green', 'Rückkehr auf Grün gibt ein Signal');
+  assert.strictEqual(engine.consumeFlagSound(), null, 'Schlange ist danach leer');
+});
+
 const check = (name, cond) => test(name, () => assert.ok(cond, 'Bedingung nicht erfüllt'));
 
 check('lapGap: Runden-Wert wird zu 1L', fmt.lapGap('1 Lap') === '1L' && fmt.lapGap('+0.859') === '+0.859' && fmt.lapGap(null) === '');
