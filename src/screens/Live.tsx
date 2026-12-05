@@ -184,39 +184,10 @@ export function LiveScreen({ state }: { state: AppState }) {
     const t = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, []);
-
-  /* Flaggen-Ton bei JEDEM Wechsel des Streckenzustands – auch bei Grün. */
-  useEffect(() => {
-    // Die Schlange ganz leeren: Es können mehrere Wechsel in einem Datenpaket
-    // stecken. Gespielt wird der LETZTE, denn überlappende Signale würden
-    // einander abbrechen und der letzte Stand ist der gültige.
-    const anstehend: string[] = [];
-    let cls = pitwallEngine.consumeFlagSound();
-    while (cls) {
-      anstehend.push(cls);
-      cls = pitwallEngine.consumeFlagSound();
-    }
-    if (anstehend.length > 0) {
-      const letzter = anstehend[anstehend.length - 1];
-      // GERÄTENACHWEIS: ohne diese Zeile war nicht unterscheidbar, ob die App
-      // keinen Wechsel gesehen hat oder den Ton nur nicht spielte. Befund
-      // 04.12.2026: bei der roten Flagge am Ende von FP1 kam beides nicht –
-      // die App hatte schlicht keine Daten (beide Transportwege tot).
-      liveClient.diag(
-        `flagge: wechsel=${anstehend.join('>')} ton=${state.settings.flagSounds ? letzter : 'stumm (Schalter aus)'}`,
-        true,
-      );
-      if (state.settings.flagSounds) {
-        void playFlagSound(letzter).then(
-          () => liveClient.diag(`ton-gespielt: ${letzter}`, true),
-          (e: any) => liveClient.diag(`ton-ko: ${letzter} ${String(e?.message ?? e).slice(0, 60)}`, true),
-        );
-        void flaggenMeldung(letzter).then((ok) =>
-          liveClient.diag(`meldung: ${letzter} ${ok ? 'zugestellt' : 'nicht zugestellt'}`, true),
-        );
-      }
-    }
-  }, [tick, pw, state.settings.flagSounds]);
+  /* Flaggen-Ton und -Mitteilung sind seit U30 (05.12.2026) APP-WEIT in
+     `App.tsx` angesiedelt. Hier standen sie vorher - und weil dieser
+     Bildschirm nur im Live-Tab eingehaengt wird, kam in jedem anderen Tab
+     nie ein Signal. Nicht zurueckverlegen, sonst toent es doppelt. */
 
   /* Zeitplan + WM-Stand (autark, mit Gerätespeicher-Cache) */
   useEffect(() => {

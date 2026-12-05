@@ -393,12 +393,32 @@ const FLAGGEN_TEXT: Record<string, { titel: string; text: string }> = {
  * Liefert false, wenn die Berechtigung fehlt oder das System ablehnt –
  * der Ton in der App ist davon unabhängig.
  */
+/**
+ * Sofort-Meldung ins Mitteilungszentrum bei einem Flaggenwechsel.
+ * Liefert false, wenn die Berechtigung fehlt oder das System ablehnt -
+ * der Ton in der App ist davon unabhaengig.
+ *
+ * U30 (05.12.2026) - ZWEITER FEHLER DER PUSH-KETTE: Hier stand vorher
+ * `getPermissionsAsync()`, also eine reine ABFRAGE. Ohne Berechtigung
+ * lieferte die Funktion still `false`. Geholt wurde die Berechtigung aber
+ * nur von den Erinnerungen (`syncReminders`, `sendTestNow`): Wer nie eine
+ * Erinnerung angelegt hat, wurde NIE gefragt, und die Flaggen-Mitteilung
+ * konnte nie kommen. `ensurePermissions()` ist idempotent - bei bereits
+ * erteilter Berechtigung wird nicht erneut gefragt.
+ */
 export async function flaggenMeldung(cls: string): Promise<boolean> {
   const inhalt = FLAGGEN_TEXT[cls];
-  if (!inhalt) return false;
+  if (!inhalt) {
+    letzterBerechtigungsstand = 'unbekannte Klasse ' + cls;
+    return false;
+  }
   try {
-    const p = await Notifications.getPermissionsAsync();
-    if (!p.granted) return false;
+    const granted = await ensurePermissions();
+    if (!granted) {
+      const p = await Notifications.getPermissionsAsync();
+      letzterBerechtigungsstand = `abgelehnt (${p.status})`;
+      return false;
+    }
     await Notifications.scheduleNotificationAsync({
       content: {
         title: inhalt.titel,
@@ -410,8 +430,17 @@ export async function flaggenMeldung(cls: string): Promise<boolean> {
       // trigger: null = sofort, ohne Zeitplan
       trigger: null,
     });
+    letzterBerechtigungsstand = 'erteilt';
     return true;
-  } catch {
+  } catch (e: any) {
+    letzterBerechtigungsstand = `Fehler ${String(e?.message ?? e).slice(0, 40)}`;
     return false;
   }
 }
+
+/**
+ * Warum die letzte Flaggen-Mitteilung nicht kam - fuer die Diagnose am Geraet.
+ * Ohne diesen Wert war ein „nicht zugestellt“ eine Vermutung: Berechtigung fehlt,
+ * das System lehnt ab, oder die Klasse ist unbekannt? (U30, 05.12.2026)
+ */
+export let letzterBerechtigungsstand = 'noch nicht geprueft';

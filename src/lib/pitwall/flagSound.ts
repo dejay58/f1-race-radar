@@ -13,16 +13,33 @@
 import { Asset } from 'expo-asset';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 
-const SOUNDS: Record<string, any> = {
-  yellow: require('../../../assets/sounds/flag-yellow.wav'),
-  sc: require('../../../assets/sounds/flag-sc.wav'),
-  vsc: require('../../../assets/sounds/flag-vsc.wav'),
-  red: require('../../../assets/sounds/flag-red.wav'),
-  // Neu (29.11.2026): Entwarnung, Aufheben eines VSC/Safety Cars, Zielankunft.
-  green: require('../../../assets/sounds/flag-green.wav'),
-  ending: require('../../../assets/sounds/flag-ending.wav'),
-  chequered: require('../../../assets/sounds/flag-chequered.wav'),
-};
+// U30 (05.12.2026): Die WAV-Module werden erst beim ersten Abspielen geholt,
+// nicht schon beim Laden der Datei. Zwei Gruende: (1) Auf dem Geraet muessen
+// sieben Assets nicht entpackt werden, bevor ueberhaupt eine Flagge kommt;
+// (2) dadurch ist diese Datei unter Node importierbar und die Flaggen-Ausgabe
+// (`src/lib/flaggenAusgabe.ts`) wird pruefbar. Die Pfade bleiben woertlich,
+// damit der Metro-Bundler sie weiterhin statisch aufloest.
+function soundModul(cls: string): any {
+  switch (cls) {
+    case 'yellow':
+      return require('../../../assets/sounds/flag-yellow.wav');
+    case 'sc':
+      return require('../../../assets/sounds/flag-sc.wav');
+    case 'vsc':
+      return require('../../../assets/sounds/flag-vsc.wav');
+    case 'red':
+      return require('../../../assets/sounds/flag-red.wav');
+    // Neu (29.11.2026): Entwarnung, Aufheben eines VSC/Safety Cars, Zielankunft.
+    case 'green':
+      return require('../../../assets/sounds/flag-green.wav');
+    case 'ending':
+      return require('../../../assets/sounds/flag-ending.wav');
+    case 'chequered':
+      return require('../../../assets/sounds/flag-chequered.wav');
+    default:
+      return null;
+  }
+}
 
 const localUris: Record<string, string> = {};
 let player: AudioPlayer | null = null;
@@ -30,7 +47,7 @@ let modeSet = false;
 
 async function uriFor(cls: string): Promise<string | null> {
   if (localUris[cls]) return localUris[cls];
-  const mod = SOUNDS[cls];
+  const mod = soundModul(cls);
   if (!mod) return null;
   const asset = Asset.fromModule(mod);
   await asset.downloadAsync();

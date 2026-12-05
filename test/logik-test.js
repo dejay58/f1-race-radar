@@ -582,6 +582,209 @@ const st2 = require('/tmp/tsout/storage.js');
 const ty2 = require('/tmp/tsout/types.js');
 const S = ty2.DEFAULT_SETTINGS;
 
+console.log('\n=== 11b. Flaggen-Ausgabe app-weit + Berechtigung (U30) ===');
+
+// U30 (05.12.2026): Drei Fehler lagen übereinander, und jeder allein hätte
+// gereicht, damit bei einem Flaggenwechsel nichts passiert.
+//  1. Signale nur im Direkt-Weg gesammelt (U29 behoben),
+//  2. `flaggenMeldung()` fragte die Berechtigung nur AB, statt sie zu holen,
+//  3. Ton + Mitteilung hingen ausschließlich in `Live.tsx`, das nur im
+//     Live-Tab eingehängt wird -> in jedem anderen Tab blieb die App stumm.
+const flagAus = require('/tmp/tsout/flaggenAusgabe.js');
+const notifStub = require('expo-notifications');
+const { PitwallEngine: EngineAusgabe } = require('/tmp/tsout/pitwall/engine.js');
+
+/** Stand, wie ihn der Backup-Weg (Spiegel) liefert. */
+const standAusgabe = (code, label, cls) => ({
+  now: new Date().toISOString(),
+  session: {
+    meeting: 'Abu Dhabi Grand Prix', type: 'Qualifying', status: 'Started',
+    statusDE: 'LÄUFT', qualiPart: 2, clockRemaining: 60,
+    trackStatus: { code, label, cls },
+    flag: { label, cls, active: cls !== 'green' },
+  },
+  drivers: [], weather: {}, weatherHist: [], raceControl: [], radio: [],
+  cars: [], trail: [], flagTimeline: [], schedule: {},
+  feed: { connected: true, state: 'verbunden', lastData: new Date().toISOString(), hasPosition: false },
+});
+
+/** Haken, die alles mitschreiben, statt echte Toene zu spielen. */
+function hakenSammler(engine, tonAn, tab) {
+  const log = [];
+  const gespielt = [];
+  const gemeldet = [];
+  return {
+    log, gespielt, gemeldet,
+    haken: {
+      consume: () => engine.consumeFlagSound(),
+      spielen: async (cls) => { gespielt.push(cls); },
+      melden: async (cls) => { gemeldet.push(cls); return true; },
+      log: (text) => log.push(text),
+      tonAn: () => tonAn,
+      tab: () => tab,
+    },
+  };
+}
+
+/**
+ * Prüfungen, die sich den Benachrichtigungs-Stub teilen, MÜSSEN nacheinander
+ * laufen. `asyncTest` startet alle sofort; ein `__reset()` einer späteren
+ * Prüfung überschreibt dann den Zustand, während eine frühere noch auf ihre
+ * `await` wartet (genau so am 05.12.2026 passiert: drei Fehlalarme).
+ */
+let reihenKette = Promise.resolve();
+function reihenTest(name, fn) {
+  const p = reihenKette.then(async () => {
+    try { await fn(); ok(name); } catch (e) { fail.push([name, e.message]); console.log(`  ✘ ${name}: ${e.message}`); }
+  });
+  reihenKette = p;
+  pending.push(p);
+  return p;
+}
+
+reihenTest('Flaggen-Ausgabe: bei mehreren Wechseln tönt nur der letzte', async () => {
+  const engine = new EngineAusgabe();
+  while (engine.consumeFlagSound()) { /* Altlasten leeren */ }
+  engine.ingestSnapshot(standAusgabe('1', 'GRÜN — STRECKE FREI', 'green'), 'backup');
+  engine.ingestSnapshot(standAusgabe('5', 'ROT — SITZUNG ABGEBROCHEN', 'red'), 'backup');
+  engine.ingestSnapshot(standAusgabe('2', 'GELB', 'yellow'), 'backup');
+  const s = hakenSammler(engine, true, 'live');
+  const erg = await flagAus.flaggenAusgabePruefen(s.haken);
+  assert.deepStrictEqual(erg.wechsel, ['green', 'red', 'yellow'], 'alle Wechsel werden erkannt');
+  assert.deepStrictEqual(s.gespielt, ['yellow'], 'überlappende Signale würden einander abbrechen');
+  assert.deepStrictEqual(s.gemeldet, ['yellow'], 'Mitteilung nennt den gültigen Stand');
+  assert.strictEqual(erg.push, true);
+  assert.strictEqual(engine.consumeFlagSound(), null, 'Schlange ist danach leer');
+});
+
+reihenTest('Flaggen-Ausgabe läuft auch in einem anderen Tab (U30, Hauptfehler)', async () => {
+  // Vor U30 saß der Auslöser in `Live.tsx`; `App.tsx` hängt diesen Bildschirm
+  // aber nur ein, wenn `tab === 'live'`. Der Standard-Tab ist 'uebersicht'.
+  for (const tab of ['uebersicht', 'termine', 'einstellungen']) {
+    const engine = new EngineAusgabe();
+    while (engine.consumeFlagSound()) { /* leer */ }
+    engine.ingestSnapshot(standAusgabe('1', 'GRÜN — STRECKE FREI', 'green'), 'backup');
+    engine.ingestSnapshot(standAusgabe('5', 'ROT — SITZUNG ABGEBROCHEN', 'red'), 'backup');
+    const s = hakenSammler(engine, true, tab);
+    await flagAus.flaggenAusgabePruefen(s.haken);
+    assert.deepStrictEqual(s.gespielt, ['red'], 'auch im Tab ' + tab + ' muss es tönen');
+    assert.ok(s.log.some((l) => l.indexOf('tab=' + tab) >= 0), 'Beacon nennt den Tab');
+  }
+});
+
+reihenTest('Stumm-Schalter aus: kein Ton, aber die Mitteilung kommt trotzdem', async () => {
+  // Der Schalter heißt „Flaggen-Töne". Stumm heißt nicht unwissend: Vor U30
+  // war die Mitteilung in denselben `if`-Zweig eingeschlossen und fiel mit weg.
+  const engine = new EngineAusgabe();
+  while (engine.consumeFlagSound()) { /* leer */ }
+  engine.ingestSnapshot(standAusgabe('1', 'GRÜN — STRECKE FREI', 'green'), 'backup');
+  engine.ingestSnapshot(standAusgabe('6', 'VSC', 'vsc'), 'backup');
+  const s = hakenSammler(engine, false, 'uebersicht');
+  await flagAus.flaggenAusgabePruefen(s.haken);
+  assert.deepStrictEqual(s.gespielt, [], 'Schalter aus -> kein Ton');
+  assert.deepStrictEqual(s.gemeldet, ['vsc'], 'Mitteilung bleibt');
+  assert.ok(s.log.some((l) => l.indexOf('stumm (Schalter aus)') >= 0), 'Beacon sagt warum');
+});
+
+reihenTest('Leere Schlange: keine Ausgabe und kein Beacon', async () => {
+  const engine = new EngineAusgabe();
+  while (engine.consumeFlagSound()) { /* leer */ }
+  const s = hakenSammler(engine, true, 'live');
+  const erg = await flagAus.flaggenAusgabePruefen(s.haken);
+  assert.deepStrictEqual(erg.wechsel, []);
+  assert.strictEqual(erg.ton, null);
+  assert.deepStrictEqual(s.log, [], 'sonst säuft der Diagnose-Ring ab');
+});
+
+reihenTest('Flaggen-Mitteilung fragt die Berechtigung NACH (U30)', async () => {
+  // Genau hier lag Fehler 2: `getPermissionsAsync()` ist eine reine Abfrage.
+  // Ohne Berechtigung lieferte die Funktion still `false`, und gefragt wurde
+  // nur, wer eine Erinnerung anlegte.
+  notifStub.__reset({ granted: false, status: 0, nachFrage: true });
+  const ok = await notif.flaggenMeldung('red');
+  assert.strictEqual(notifStub.__zustand.anfragen, 1, 'requestPermissionsAsync muss laufen');
+  assert.strictEqual(ok, true, 'nach erteilter Berechtigung wird zugestellt');
+  assert.strictEqual(notifStub.__zustand.geplant.length, 1);
+  const anfrage = notifStub.__zustand.geplant[0];
+  assert.strictEqual(anfrage.content.data.flagge, 'red');
+  assert.strictEqual(anfrage.content.data.goLive, true, 'Tippen auf die Meldung öffnet den Live-Tab');
+  assert.strictEqual(anfrage.content.categoryIdentifier, 'f1-reminder');
+  // `trigger` liegt NEBEN `content`, nicht darin - sonst wird still ein
+  // Zeitplan geprüft, den es hier nicht gibt.
+  assert.strictEqual(anfrage.trigger, null, 'sofort, ohne Zeitplan');
+  assert.strictEqual(notif.letzterBerechtigungsstand, 'erteilt');
+});
+
+reihenTest('Berechtigung abgelehnt: kein Absturz, Grund im Diagnose-Beacon', async () => {
+  notifStub.__reset({ granted: false, status: 1, nachFrage: false });
+  const ok = await notif.flaggenMeldung('yellow');
+  assert.strictEqual(ok, false);
+  assert.strictEqual(notifStub.__zustand.geplant.length, 0, 'ohne Recht wird nichts geplant');
+  assert.ok(String(notif.letzterBerechtigungsstand).indexOf('abgelehnt') === 0,
+    'Beacon nennt den Grund: ' + notif.letzterBerechtigungsstand);
+  notifStub.__reset({});
+});
+
+reihenTest('Unbekannte Flaggenklasse: keine Mitteilung, Grund benannt', async () => {
+  notifStub.__reset({});
+  const ok = await notif.flaggenMeldung('blau');
+  assert.strictEqual(ok, false);
+  assert.ok(String(notif.letzterBerechtigungsstand).indexOf('unbekannte Klasse') === 0);
+  notifStub.__reset({});
+});
+
+reihenTest('System lehnt die Planung ab: Ton bleibt, Fehler wird gemeldet', async () => {
+  notifStub.__reset({ fehler: 'notifications are not allowed' });
+  const ok = await notif.flaggenMeldung('green');
+  assert.strictEqual(ok, false, 'der Fehler darf nicht als Erfolg gelten');
+  assert.ok(String(notif.letzterBerechtigungsstand).indexOf('Fehler') === 0,
+    'Grund: ' + notif.letzterBerechtigungsstand);
+  notifStub.__reset({});
+});
+
+reihenTest('Echte Verdrahtung: standardHaken feuert im Backup und im falschen Tab', async () => {
+  // Bisher prüften alle Fälle eingesetzte Attrappen. Hier läuft die Kette, die
+  // `App.tsx` wirklich benutzt: echte Engine (Singleton), echte
+  // `flaggenMeldung()` über den Benachrichtigungs-Stub, echter Diagnose-Haken.
+  // Datenstand: Backup-Weg (Spiegel), Tab 'uebersicht' - also genau die
+  // Kombination, in der am 05.12.2026 während Q2 nichts kam.
+  const eng = require('/tmp/tsout/pitwall/engine.js').pitwallEngine;
+  while (eng.consumeFlagSound()) { /* Altlasten leeren */ }
+  notifStub.__reset({ granted: false, status: 0, nachFrage: true });
+  const beacon = [];
+  const haken = flagAus.standardHaken(() => true, () => 'uebersicht');
+  haken.log = (text) => beacon.push(text);          // diag abfangen, Ring schonen
+  haken.spielen = async () => undefined;            // keine echten WAVs unter Node
+  eng.ingestSnapshot(standAusgabe('1', 'GRÜN — STRECKE FREI', 'green'), 'backup');
+  eng.ingestSnapshot(standAusgabe('5', 'ROT — SITZUNG ABGEBROCHEN', 'red'), 'backup');
+  const erg = await flagAus.flaggenAusgabePruefen(haken);
+  assert.deepStrictEqual(erg.wechsel, ['green', 'red'], 'Backup liefert die Wechsel');
+  assert.strictEqual(erg.ton, 'red');
+  assert.strictEqual(erg.push, true, 'Mitteilung wurde angenommen');
+  assert.strictEqual(notifStub.__zustand.anfragen, 1, 'Berechtigung wurde nachgefragt');
+  assert.strictEqual(notifStub.__zustand.geplant.length, 1);
+  assert.strictEqual(notifStub.__zustand.geplant[0].content.data.flagge, 'red');
+  assert.ok(beacon.some((b) => b.indexOf('flagge: wechsel=green>red') === 0 && b.indexOf('tab=uebersicht') > 0),
+    'Beacon: ' + beacon.join(' | '));
+  assert.ok(beacon.some((b) => b.indexOf('meldung: red zugestellt') === 0), 'Zustellung belegt');
+  assert.strictEqual(eng.consumeFlagSound(), null, 'Schlange leer, kein Nachzünder');
+  notifStub.__reset({});
+});
+
+test('Auslöser sitzt app-weit in App.tsx, nicht mehr im Live-Bildschirm', () => {
+  // Rückfallsicherung gegen Fehler 3: Wer den Block je wieder nach `Live.tsx`
+  // verschiebt, macht die App in drei von vier Tabs stumm.
+  const app = nodeFs.readFileSync(nodePath.join(__dirname, '..', 'App.tsx'), 'utf8');
+  const live = nodeFs.readFileSync(nodePath.join(__dirname, '..', 'src', 'screens', 'Live.tsx'), 'utf8');
+  assert.ok(app.indexOf('flaggenAusgabePruefen') >= 0, 'App.tsx ruft die Ausgabe auf');
+  assert.ok(app.indexOf('standardHaken') >= 0, 'App.tsx übergibt Ton-Schalter und Tab');
+  assert.strictEqual(live.indexOf('playFlagSound('), -1, 'Live.tsx darf nicht selbst tönen');
+  assert.strictEqual(live.indexOf('flaggenMeldung('), -1, 'Live.tsx darf nicht selbst melden');
+  const aus = nodeFs.readFileSync(nodePath.join(__dirname, '..', 'src', 'lib', 'flaggenAusgabe.ts'), 'utf8');
+  assert.ok(aus.indexOf('letzterBerechtigungsstand') >= 0, 'Beacon nennt den Berechtigungsgrund');
+});
+
+
 const mkSession = (over) => Object.assign({
   uid: 'f1-2026-22-practice1',
   season: 2026,
@@ -2747,8 +2950,12 @@ test('Alle sieben Töne sind im App-Paket hinterlegt', () => {
     assert.ok(fsx.statSync(pfad).size > 4000, 'verdächtig klein: ' + datei);
   }
   const quell = fsx.readFileSync('/home/user/f1-radar-app/src/lib/pitwall/flagSound.ts', 'utf8');
-  for (const cls of ['green', 'ending', 'chequered']) {
-    assert.ok(new RegExp(cls + ':\\s*require').test(quell), 'Klasse ' + cls + ' nicht eingebunden');
+  // U30: Die WAV-Module werden jetzt bei Bedarf geholt (`case 'x': return require(...)`),
+  // nicht mehr als Tabelle beim Import. Geprüft wird daher je Klasse, dass sie auf
+  // IHRE eigene Datei zeigt - strenger als vorher, wo nur drei Klassen geprüft wurden.
+  for (const cls of ['yellow', 'sc', 'vsc', 'red', 'green', 'ending', 'chequered']) {
+    const mus = new RegExp("case '" + cls + "':\\s*return require\\([^)]*flag-" + cls + "\\.wav");
+    assert.ok(mus.test(quell), 'Klasse ' + cls + ' zeigt nicht auf flag-' + cls + '.wav');
   }
 });
 
