@@ -1,3 +1,16 @@
+<!-- ============================================================
+     ⛔ OBERSTE DIREKTIVE DES AUFTRAGGEBERS (05.12.2026, 16:2x)
+     „Es darf NICHTS MEHR IN EXPO GEBAUT WERDEN!!! Das ist die
+     oberste Direktive!!"
+
+     ALLE Expo-Zugangsdaten sind gelöscht (EXPO_TOKEN, ~/.expo,
+     eas-cli, Bauskripte). Jeder Befehl `eas build`, `eas submit`
+     und `eas update` in dieser Anleitung ist damit UNZULÄSSIG und
+     technisch nicht mehr ausführbar. Diese Anleitung wird nur noch
+     als historische Dokumentation geführt – NICHT ausführen.
+     Regel R17 in PROJEKT-VERLAUF.md hat Vorrang vor allem hier.
+     ============================================================ -->
+
 # F1 Race Radar — iPhone-App
 
 Formel-1-Begleiter für das iPhone: Rennkalender in **Wiener Zeit**, Erinnerungen
