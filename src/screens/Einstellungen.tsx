@@ -89,10 +89,9 @@ function BauCard() {
       <KeyValue k="Version" v={version} mono />
       <KeyValue k="Bau-Nummer" v={bau} mono />
       <KeyValue k="Kennung im Diagnose-Ring" v={`bau${bau}`} mono />
-      <KeyValue k="Code-Fassung" v="eingebaut – kein Funk-Update" />
+      <KeyValue k="Code-Fassung" v="eingebaut in diesem Bau" />
       <Text style={styles.otaKleingedruckt}>
-        Neuer Stand kommt als neuer TestFlight-Build. Funk-Updates gibt es nicht mehr –
-        die App ruft beim Start keinen Update-Dienst an.
+        Neuer Stand kommt als neuer TestFlight-Build.
       </Text>
     </Card>
   );
@@ -384,20 +383,6 @@ export function EinstellungenScreen({ state }: { state: AppState }) {
       <SectionTitle>Ausgabe (Build)</SectionTitle>
       <BauCard />
 
-      <Card style={styles.infoCard}>
-        <Text style={styles.infoTitle}>So arbeitet die App</Text>
-        <Text style={styles.infoText}>
-          • Rennkalender: öffentliches API (api.jolpi.ca), direkt vom iPhone{'\n'}
-          • Sender ORF 1 / ServusTV: offizieller Fahrplan im App-Code, bestätigt durch das
-          TV-Programm vom Webspace{'\n'}
-          • Erinnerungen: lokale iOS-Mitteilungen – funktionieren auch ohne Netz{'\n'}
-          • Live-Timing: direkte Verbindung zum offiziellen F1-Feed{'\n'}
-          • Neuer Stand kommt als neuer TestFlight-Build – Funk-Updates gibt es nicht
-          mehr, die App ruft beim Start keinen Update-Dienst an{'\n'}
-          • Kein Benutzerkonto, keine Werbung, keine Weitergabe von Daten
-        </Text>
-      </Card>
-
       <View style={{ height: spacing.xl }} />
     </ScrollView>
   );
@@ -440,15 +425,6 @@ const styles = StyleSheet.create({
   },
   hint: { color: colors.textDim, fontSize: fonts.small, marginBottom: spacing.md, lineHeight: 19 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  infoCard: { backgroundColor: colors.bgElevated, borderColor: colors.border },
-  infoTitle: { color: colors.text, fontSize: fonts.body, fontWeight: '700', marginBottom: spacing.sm },
-  infoText: { color: colors.textDim, fontSize: fonts.small, lineHeight: 21 },
-  otaHinweis: {
-    color: colors.text,
-    fontSize: fonts.small,
-    lineHeight: 19,
-    marginTop: spacing.sm,
-  },
   otaKleingedruckt: {
     color: colors.textFaint,
     fontSize: 11.5,

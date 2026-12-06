@@ -2039,6 +2039,40 @@ test('die Kennung im Diagnose-Ring ist die Bau-Nummer, nicht eine Funk-Kennung',
   }
 });
 
+test('keine SICHTBARE Textstelle spricht mehr von Funk-Updates', () => {
+  // Auftrag 06.12.2026: „funkupdate passage ist noch immer in der app."
+  // Gemeint ist das, was der Anwender liest — nicht die Kommentare im Quelltext,
+  // die erklaeren, WARUM etwas entfernt wurde. Deshalb werden Block- und
+  // Zeilenkommentare ueberlesen und nur die uebrigen Zeilen geprueft.
+  const sichtbareZeilen = (text) => {
+    let inBlock = false;
+    return text.split('\n').filter((zeile) => {
+      const t = zeile.trim();
+      if (inBlock) { if (t.includes('*/')) inBlock = false; return false; }
+      if (t.startsWith('/*') || t.startsWith('{/*')) { if (!t.includes('*/')) inBlock = true; return false; }
+      if (t.startsWith('//') || t.startsWith('*')) return false;
+      return true;
+    });
+  };
+  const verboten = /Funk-Update|Funkupdate|Update-Dienst|\bOTA\b/i;
+  const dateien = ['App.tsx',
+    nodePath.join('src', 'screens', 'Einstellungen.tsx'),
+    nodePath.join('src', 'screens', 'Live.tsx'),
+    nodePath.join('src', 'screens', 'Kalender.tsx'),
+    nodePath.join('src', 'screens', 'Erinnerungen.tsx')];
+  for (const datei of dateien) {
+    const pfad = nodePath.join(__dirname, '..', datei);
+    if (!nodeFs.existsSync(pfad)) continue;
+    const text = sichtbareZeilen(nodeFs.readFileSync(pfad, 'utf8')).join('\n');
+    const treffer = text.match(verboten);
+    assert.ok(!treffer, datei + ' zeigt dem Anwender noch: ' + (treffer ? treffer[0] : ''));
+  }
+  // Der Abschnitt „So arbeitet die App" ist auf Auftrag ganz entfernt.
+  const einst = nodeFs.readFileSync(nodePath.join(__dirname, '..', 'src', 'screens', 'Einstellungen.tsx'), 'utf8');
+  assert.ok(!einst.includes('So arbeitet die App'), 'der Abschnitt ist noch da');
+  assert.ok(!einst.includes('infoCard'), 'tote Formatierung ist noch da');
+});
+
 test('die Einstellungen zeigen den Bau und bieten keine Funk-Suche an', () => {
   const text = nodeFs.readFileSync(nodePath.join(__dirname, '..', 'src', 'screens', 'Einstellungen.tsx'), 'utf8');
   assert.ok(text.includes('function BauCard()'), 'BauCard fehlt');
