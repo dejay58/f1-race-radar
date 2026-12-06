@@ -62,12 +62,14 @@ const WS_KOPF_STUFEN = [
    der Rotation gefallen – sie erzeugen nur Fehler und kosten Zeit.            */
 /**
  * Hoechstzahl erfolgloser Polling-Runden, bevor dieser Weg nicht mehr
- * angerufen wird. Der Referenz-Klient auf dem PC bekommt seine Daten
- * ausschliesslich per WebSocket; am Geraet antwortete Polling in 129
- * Versuchen durchgehend mit HTTP 404 (29.11.2026). Zwei Runden mit je vier
- * Varianten sind genug Beleg – die Zeit fliesst danach in WebSocket.
+ * angerufen wird. Am Geraet antwortete Polling in 129 Versuchen mit HTTP 404
+ * (29.11.2026) - der Handschlag ging damals allerdings an die falsche Adresse
+ * (POST auf /connect statt /send). Nach der Korrektur vom 06.12.2026 ist
+ * Polling ein echter Kandidat: POST und GET lieferten am Geraet 2xx, nur die
+ * Handschlag-Antwort fehlte, weil sie am falschen Ort gesucht wurde. Vier
+ * Runden geben dem Weg jetzt Raum, bevor das WebSocket wieder Vorrang hat.
  */
-const POLL_MAX_RUNDEN = 2;
+const POLL_MAX_RUNDEN = 4;
 const USER_AGENT = 'BestHTTP';
 const ORIGIN = 'https://livetiming.formula1.com';
 
@@ -1086,6 +1088,10 @@ export class LiveTimingClient {
   private wsFailStreak = 0;
   /** Stoppsignal für die laufende Polling-Schleife. */
   private pollStop: { stop: boolean } | null = null;
+  /** Zeitgeber fuer das SignalR-Ping beim Long-Polling (type 6, alle 15 s). */
+  private pollPing: ReturnType<typeof setInterval> | null = null;
+  /** Ping-Abstand - als Feld, damit die Pruefung ihn verkuerzen kann. */
+  pollPingMs = 15000;
   private cookie = '';
   /** Optionale Ausweichroute über den eigenen Server (falls direkt blockiert) */
   fallbackUrl: string | null = null;
@@ -1751,6 +1757,12 @@ export class LiveTimingClient {
     const s = this.pollStop;
     if (s) s.stop = true;
     this.pollStop = null;
+    // Auch den Ping-Zeitgeber abraeumen: Ein Intervall haelt den Prozess am
+    // Leben und wuerde nach dem Stopp weiter an /send funken.
+    if (this.pollPing) {
+      clearInterval(this.pollPing);
+      this.pollPing = null;
+    }
   }
 
   /**
@@ -1846,6 +1858,10 @@ export class LiveTimingClient {
     const sep = (h: string) => (h.includes('?') ? '&' : '?');
     let first: any = null;
     let pollUrl = '';
+    /** Wohin die App schickt (POST): bei LongPolling /send, sonst dieselbe. */
+    let sendUrl = '';
+    /** Frames aus der POST-Antwort des Handschlags, falls der Server sie dort ablegt. */
+    let handRahmen: any[] = [];
     let letzterStatus = 0;
     let cookie = '';
     const koerper: string[] = [];
@@ -1893,16 +1909,26 @@ export class LiveTimingClient {
         ...headers,
         'Content-Type': 'text/plain;charset=UTF-8',
       };
-      // SignalR-LongPolling beginnt mit dem Handshake als POST. Erst danach
-      // kennt das Backend die Verbindung und der GET liefert {type:0}.
-      // Befund vom Gerät (29.11.2026, Update 12): ohne diesen POST kam
-      //   HTTP 404 „No Connection with that ID"  und
-      //   „Polling: kein Handshake in der ersten Antwort" (73 Pakete).
-      this.diag(`poll-post: pfad=${variante.pfad} quelle=${variante.quelle} cookie=${cookie ? 'ja' : 'NEIN'} tok=${token.length}`, true);
+      // SignalR-LongPolling hat ZWEI Adressen: /connect liefert per GET die
+      // Frames, /send nimmt per POST alles an - auch den Handschlag. Vorher
+      // ging der Handschlag an /connect: POST und GET antworteten beide mit
+      // 2xx, aber {type:0} kam nie zurueck (Geraetemessung 06.12.2026, Ring
+      // 10:04, poll-ausweg-ko: kein Handshake in der ersten Antwort).
+      // Reihenfolge wie im SignalR-Protokoll: der Poll muss LAUFEN, bevor
+      // gesendet wird - sonst schreibt der Server seine Antwort ins Leere.
+      const send = variante.transport ? cand.replace('/connect?', '/send?') : cand;
+      this.diag(
+        `poll-post: pfad=${variante.pfad} quelle=${variante.quelle} cookie=${
+          cookie ? 'ja' : 'NEIN'
+        } tok=${token.length} send=${send === cand ? 'gleich' : 'eigen'}`,
+        true,
+      );
+      const ersterPoll = req(cand, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
+      ersterPoll.catch(() => null); // ein Abbruch darf nicht ungefangen enden
       let hand: any;
       try {
         hand = await req(
-          cand,
+          send,
           {
             method: 'POST',
             headers: kopfzeilen,
@@ -1929,8 +1955,20 @@ export class LiveTimingClient {
         koerper.push(`handshake HTTP ${hand.status}`);
         continue;
       }
+      // Manche Server legen die Handschlag-Antwort direkt in die POST-Antwort;
+      // bei LongPolling kommt sie normalerweise ueber den GET-Poll zurueck.
+      let handFrames: any[] = [];
+      try {
+        if (typeof hand.text === 'function') handFrames = await this.pollChunks(hand);
+      } catch {
+        handFrames = [];
+      }
       this.diag(`poll-start: pfad=${variante.pfad} quelle=${variante.quelle} url=${cand.slice(8, 60)}`, true);
-      const res = await req(cand, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
+      const res = await ersterPoll.catch(() => null);
+      if (!res) {
+        koerper.push('erster Poll abgebrochen');
+        continue;
+      }
       letzterStatus = res.status;
       if (res.status === 404 && typeof res.text === 'function') {
         // Wer antwortet da? CloudFront, SignalR oder eine Netz-Middlebox –
@@ -1945,6 +1983,8 @@ export class LiveTimingClient {
       if (res.status !== 404) {
         first = res;
         pollUrl = cand;
+        sendUrl = send;
+        handRahmen = handFrames;
         break;
       }
     }
@@ -1961,12 +2001,36 @@ export class LiveTimingClient {
       ...(cookie ? { Cookie: cookie } : {}),
     };
     if (!first.ok) throw new Error(`Polling: HTTP ${first.status}`);
-    const msgs = await this.pollChunks(first);
-    if (!msgs.some((m) => m?.type === 0)) {
+    // Der Handschlag kommt bei LongPolling ueber den GET-Poll zurueck, und zwar
+    // moeglicherweise erst in einem SPAETEREN Durchlauf: Der Server schreibt die
+    // Antwort in den Ausgabekanal, waehrend der Poll schon laeuft.
+    let msgs = handRahmen.concat(await this.pollChunks(first));
+    let handschlag = msgs.some((m) => m?.type === 0);
+    for (let runde = 1; !handschlag && runde <= 3; runde += 1) {
+      this.diag(`poll-handshake-wartet: runde=${runde}/3 status=${letzterStatus}`, true);
+      let naechste: any = null;
+      try {
+        naechste = await req(pollUrl, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
+      } catch (e: any) {
+        this.diag(`poll-handshake-ko: ${String(e?.message ?? e).slice(0, 80)}`, true);
+        break;
+      }
+      if (!naechste || !naechste.ok || naechste.status === 204) {
+        letzterStatus = naechste?.status ?? 0;
+        break;
+      }
+      msgs = msgs.concat(await this.pollChunks(naechste));
+      handschlag = msgs.some((m) => m?.type === 0);
+    }
+    if (!handschlag) {
       throw new Error('Polling: kein Handshake in der ersten Antwort');
     }
+    this.diag(
+      `poll-handschlag: frames=${msgs.length} send=${sendUrl === pollUrl ? 'gleich' : 'eigen'}`,
+      true,
+    );
     await req(
-      pollUrl,
+      sendUrl || pollUrl,
       {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'text/plain;charset=UTF-8' },
@@ -1998,7 +2062,7 @@ export class LiveTimingClient {
         /* Einzelframe darf Polling nicht töten */
       }
     }
-    void this.pollLoop(state, pollUrl, headers, gen, req);
+    void this.pollLoop(state, pollUrl, sendUrl || pollUrl, headers, gen, req);
     return true;
   }
 
@@ -2006,10 +2070,30 @@ export class LiveTimingClient {
   private async pollLoop(
     state: { stop: boolean },
     pollUrl: string,
+    sendUrl: string,
     headers: Record<string, string>,
     gen: number,
     req: (u: string, i: any, ms: number) => Promise<any>,
   ): Promise<void> {
+    // SignalR erwartet regelmaessig ein Ping (type 6). Bleibt es aus, schliesst
+    // der Server die Verbindung und der naechste Poll liefert 204 - die App
+    // stuende dann ohne Grund wieder ganz am Anfang. Der Zeitgeber laeuft
+    // parallel zum blockierenden GET, weil dieses bis zu 45 s haengen darf.
+    const ping = setInterval(() => {
+      if (state.stop || this.stopRequested || gen !== this.generation) return;
+      void req(
+        sendUrl,
+        {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: JSON.stringify({ type: 6 }) + RECORD_SEPARATOR,
+        },
+        8000,
+      ).catch(() => {
+        /* ein verlorenes Ping ist kein Abbruch - das naechste folgt */
+      });
+    }, this.pollPingMs);
+    this.pollPing = ping;
     while (!state.stop && !this.stopRequested && gen === this.generation) {
       try {
         const res = await req(pollUrl, { method: 'GET', headers }, POLL_GET_TIMEOUT_MS);
@@ -2028,7 +2112,11 @@ export class LiveTimingClient {
         break;
       }
     }
-    if (state.stop || this.stopRequested || gen !== this.generation) return;
+    if (state.stop || this.stopRequested || gen !== this.generation) {
+      clearInterval(ping);
+      this.pollPing = null;
+      return;
+    }
     // Polling ist gestorben: gleiches Verhalten wie ein WebSocket-Trenner
     this.connected = false;
     this.lastError = 'Polling abgerissen';
@@ -2038,6 +2126,8 @@ export class LiveTimingClient {
     setTimeout(() => {
       if (!this.stopRequested && gen === this.generation) void this.connectLoop(gen);
     }, 2000);
+    clearInterval(ping);
+    this.pollPing = null;
   }
 
   private connectOnce(suffix: string, gen: number): Promise<boolean> {
@@ -2090,7 +2180,11 @@ export class LiveTimingClient {
           // wird wsFailStreak zurueckgesetzt, damit das WebSocket wieder an die
           // Reihe kommt. Vorher blieb der Zaehler fuer immer >= 8 und die App
           // hing bis zum Prozessende in der Polling-Schleife (attempts=68, 404).
-          if (this.wsFailStreak >= WS_QUICK_TRIES) {
+          // NEU 06.12.2026: Auch nach einer vollstaendig erfolglosen SSE-Matrix
+          // darf Polling sofort ran. Es ist der einzige Transport, der den
+          // Sticky-Keks senden DARF - iOS verbietet den Cookie-Kopf nur beim
+          // WebSocket-Upgrade, nicht bei gewoehnlichen HTTP-Anfragen.
+          if (this.wsFailStreak >= WS_QUICK_TRIES || this.sseFailStreak >= SSE_MAX_RUNDEN) {
             // ZUERST zuruecksetzen, und zwar UNBEDINGT: pollTransport() wirft
             // bei „alle Varianten 404" einen Fehler statt false zu liefern.
             // Stand der Zaehler dahinter, wurde er nie erreicht und die App

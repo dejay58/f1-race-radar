@@ -1518,11 +1518,13 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
   };
   const urls = [];
   const posts = [];
+  const postUrls = [];
   const reihenfolge = [];
   let gets = 0;
   c.pollFetch = async (url, opts) => {
     if (opts && opts.method === 'POST') {
       posts.push(String(opts.body));
+      postUrls.push(String(url));
       reihenfolge.push('POST:' + (String(opts.body).includes('"protocol":"json"') ? 'handshake' : 'subscribe'));
       return { ok: true, status: 200, text: async () => '' };
     }
@@ -1580,18 +1582,108 @@ asyncTest('Polling-Fallback: nach WebSocket-Fehler trägt HTTP (Handshake, Subsc
       'Poll-URLs müssen am F1-Host bleiben',
     );
     assert.ok(posts.some((b) => b.includes('"target":"Subscribe"')), 'Subscribe muss per POST raus');
-    // SignalR-LongPolling: der Handshake muss ALS POST raus, BEVOR der erste GET
-    // kommt. Ohne diese Reihenfolge antwortet F1 mit HTTP 404
-    // „No Connection with that ID" (Befund vom Gerät, 29.11.2026).
+    // SignalR-LongPolling: der Handshake muss ALS POST raus – und zwar an die
+    // Adresse /send, waehrend der GET-Poll auf /connect schon laeuft. Mit dem
+    // Handshake auf /connect antwortete der Server nie (Geraet 06.12.2026).
     assert.ok(
       posts.some((b) => b.includes('"protocol":"json"') && b.includes('"version":1')),
       'der Handshake muss per POST geschickt werden',
     );
-    assert.strictEqual(reihenfolge[0], 'POST:handshake', `Reihenfolge: ${reihenfolge.join(' → ')}`);
-    assert.strictEqual(reihenfolge[1], 'GET', `der erste GET kommt nach dem Handshake: ${reihenfolge.join(' → ')}`);
+    // NEU (06.12.2026): SignalR-LongPolling laeuft andersherum, als es hier
+    // bis zuletzt angenommen wurde: ZUERST der GET-Poll auf /connect, DANN der
+    // Handschlag als POST auf /send. Die Antwort {type:0} kommt ueber den Poll
+    // zurueck. Vorher ging der Handschlag an /connect und blieb unbeantwortet.
+    assert.strictEqual(reihenfolge[0], 'GET', `der Poll laeuft zuerst: ${reihenfolge.join(' → ')}`);
+    assert.strictEqual(reihenfolge[1], 'POST:handshake', `dann der Handschlag: ${reihenfolge.join(' → ')}`);
     assert.strictEqual(reihenfolge[2], 'POST:subscribe', `Subscribe nach dem ersten GET: ${reihenfolge.join(' → ')}`);
+    assert.ok(postUrls[0].includes('/signalrcore/send?transport=LongPolling'), `Handshake an /send: ${postUrls[0]}`);
+    assert.ok(urls[0].includes('/signalrcore/connect?transport=LongPolling'), `Poll auf /connect: ${urls[0]}`);
     await sleep(120);
     assert.ok(seen.some((m) => m?.target === 'ExtrapolatedClock'), 'Frames aus dem Polling müssen ankommen');
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('LongPolling: Handschlag an /send, Frames von /connect (SignalR-Protokoll)', async () => {
+  // Geraetebefund 06.12.2026 (Ring 10:04): POST und GET auf /connect lieferten
+  // beide 2xx, aber die Handschlag-Antwort {type:0} kam nie – „poll-ausweg-ko:
+  // kein Handshake in der ersten Antwort". SignalR erwartet den Handschlag auf
+  // /send und liefert die Antwort ueber den Poll auf /connect, und der Poll muss
+  // LAUFEN, bevor gesendet wird. Ausserdem darf – anders als beim WebSocket –
+  // der Sticky-Keks als Kopfzeile mit, weil es gewoehnliches HTTP ist.
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.negotiate = async () => ({ token: 'TOK', cookie: 'CK', hubUrl: '', connectionId: 'ID' });
+  const aufrufe = [];
+  let gets = 0;
+  c.pollFetch = async (url, opts) => {
+    const methode = (opts && opts.method) || 'GET';
+    aufrufe.push({
+      methode,
+      url: String(url).replace('https://livetiming.formula1.com', ''),
+      body: String((opts && opts.body) || ''),
+      headers: (opts && opts.headers) || {},
+    });
+    if (methode === 'POST') return { ok: true, status: 202, text: async () => '' };
+    gets += 1;
+    if (gets === 1) return { ok: true, status: 200, text: async () => '' }; // leer – Antwort kommt spaeter
+    if (gets === 2) return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
+    return new Promise(() => {}); // Long-Poll haengt wie beim echten Server
+  };
+  try {
+    const ok = await c.pollTransport(c.generation).then(() => true, () => false);
+    assert.strictEqual(ok, true, 'Polling muss live gehen, auch wenn der Handschlag erst im zweiten Poll ankommt');
+    assert.strictEqual(c.transport, 'poll', 'Transport muss poll sein');
+    assert.strictEqual(c.connected, true, 'verbunden melden');
+    const reihe = aufrufe.map((a) => `${a.methode} ${a.url.split('?')[0]}`).join(' | ');
+    assert.strictEqual(aufrufe[0].methode, 'GET', `der Poll laeuft ZUERST: ${reihe}`);
+    assert.ok(aufrufe[0].url.startsWith('/signalrcore/connect?transport=LongPolling'), `Poll-Adresse: ${aufrufe[0].url}`);
+    const hand = aufrufe[1];
+    assert.strictEqual(hand.methode, 'POST', `dann der Handschlag: ${reihe}`);
+    assert.ok(hand.url.startsWith('/signalrcore/send?transport=LongPolling'), `Handshake an /send: ${hand.url}`);
+    assert.ok(hand.body.includes('"protocol":"json"') && hand.body.includes('"version":1'), `Inhalt: ${hand.body}`);
+    assert.strictEqual(hand.headers.Cookie, 'CK', 'der Sticky-Keks muss beim HTTP-Weg mit');
+    const sub = aufrufe.find((a) => a.body.includes('"target":"Subscribe"'));
+    assert.ok(sub, `Subscribe muss folgen: ${reihe}`);
+    assert.ok(sub.url.startsWith('/signalrcore/send?'), `Subscribe ebenfalls an /send: ${sub.url}`);
+  } finally {
+    c.stop();
+  }
+});
+
+asyncTest('LongPolling: Ping (type 6) haelt die Verbindung, stop() beendet ihn', async () => {
+  // Ohne Ping schliesst der Server die Verbindung nach ~30 s und der naechste
+  // Poll liefert 204 – die App stuende ohne Grund wieder ganz am Anfang.
+  const c = new lt.LiveTimingClient();
+  c.fallbackUrl = null;
+  c.stopRequested = false;
+  c.diagEnabled = false;
+  c.pollPingMs = 60; // im Test schnell, im Betrieb 15 s
+  c.negotiate = async () => ({ token: 'TOK', cookie: 'CK', hubUrl: '', connectionId: 'ID' });
+  const koerper = [];
+  let gets = 0;
+  c.pollFetch = async (url, opts) => {
+    const methode = (opts && opts.method) || 'GET';
+    if (methode === 'POST') {
+      koerper.push(String(opts.body));
+      return { ok: true, status: 202, text: async () => '' };
+    }
+    gets += 1;
+    if (gets === 1) return { ok: true, status: 200, text: async () => JSON.stringify({ type: 0 }) + '\u001e' };
+    return new Promise(() => {}); // Long-Poll haengt – genau dann muss der Ping laufen
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    await c.pollTransport(c.generation).then(() => {}, () => {});
+    await sleep(240);
+    assert.ok(koerper.some((b) => b.includes('"type":6')), `Ping muss raus: ${koerper.join(' | ').slice(0, 160)}`);
+    c.stop();
+    const vorher = koerper.length;
+    await sleep(200);
+    assert.strictEqual(koerper.length, vorher, 'nach stop() darf kein Ping mehr folgen');
   } finally {
     c.stop();
   }
@@ -3128,12 +3220,22 @@ asyncTest('Polling wirft einen Fehler: Zähler wird zurückgesetzt, WebSocket bl
     assert.strictEqual(pollAufrufe, 2);
     assert.strictEqual(c.pollFailStreak, 2);
 
-    // Dritte Runde: zwei erfolglose Runden sind genug Beleg – Polling wird
+    // Dritte und vierte Runde: Seit der Protokoll-Korrektur (06.12.2026) ist
+    // Polling ein echter Kandidat (Handshake an /send statt /connect), deshalb
+    // darf der Weg vier Runden lang probiert werden – POLL_MAX_RUNDEN = 4.
+    for (let runde = 3; runde <= 4; runde += 1) {
+      c.wsFailStreak = 8;
+      await c.connectOnce('?id=', gen).then(() => {}, () => {});
+      assert.strictEqual(pollAufrufe, runde, `Runde ${runde} wird noch probiert`);
+      assert.strictEqual(c.pollFailStreak, runde);
+    }
+
+    // Fuenfte Runde: vier erfolglose Runden sind genug Beleg – Polling wird
     // nicht mehr angerufen, das WebSocket kommt sofort wieder dran.
     c.wsFailStreak = 8;
     const wsVorher = wsVersuche;
     await c.connectOnce('?id=', gen).then(() => {}, () => {});
-    assert.strictEqual(pollAufrufe, 2, 'nach zwei erfolglosen Runden kein Polling mehr');
+    assert.strictEqual(pollAufrufe, 4, 'nach vier erfolglosen Runden kein Polling mehr');
     assert.strictEqual(wsVersuche, wsVorher + 1, 'stattdessen wird das WebSocket probiert');
     assert.strictEqual(c.wsFailStreak, 1, 'WebSocket-Fehlschlag wird wieder gezählt');
   } finally {
