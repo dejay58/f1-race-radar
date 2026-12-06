@@ -555,6 +555,50 @@ export function shouldFlush(
 
 export type BackupMode = 'aus' | 'warm' | 'primary';
 
+/** Woerter, die in jeder Session-Bezeichnung vorkommen und deshalb nichts unterscheiden. */
+const SESSION_ALLGEMEIN = new Set([
+  'FORMULA','GRAND','PRIX','RACE','SESSION','QUALIFYING','PRACTICE','SPRINT','TRAINING',
+  'RENNEN','GROSSER','PREIS','VON','DER','DIE','DAS','THE','OF','AND','GP',
+]);
+
+/**
+ * Zerlegt eine Session-Bezeichnung in die Woerter, die sie unterscheiden: gross,
+ * ohne Satzzeichen, ohne Jahreszahlen und ohne die immer gleichen Bestandteile.
+ * Rein, damit ohne Netz pruefbar.
+ */
+export function sessionToken(text: string): string[] {
+  return String(text ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9 ]+/g, ' ')
+    .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length > 2 && !SESSION_ALLGEMEIN.has(w));
+}
+
+/**
+ * Gehoert ein gefundener Stand zur erwarteten Session? Rein und ausdruecklich
+ * NACHSICHTIG: Ein unbekannter Name gilt nicht als fremd, und ein zu vager Name
+ * ebenfalls nicht – sonst wuerde die App mitten im Rennen einen lebenden
+ * Spiegel wegwerfen.
+ *
+ * Anlass (Geraetemessung 06.12.2026 15:19, Bau 17 waehrend Abu Dhabi, Runde 51):
+ * Der Webspace-Spiegel nennt die Veranstaltung `session.circuit`
+ * („FORMULA 1 ETIHAD AIRWAYS ABU DHABI GRAND PRIX 2026"), `session.meeting` und
+ * `session.name` sind leer. Erwartet wurde der Kalendername „Abu Dhabi Grand
+ * Prix". Der harte Vergleich `!==` haette den Stand als fremd verworfen, sobald
+ * die App den Namen ueberhaupt findet – deshalb gibt es jetzt diesen Abgleich.
+ */
+export function sessionPasst(gefunden: string | null | undefined, erwartet: string | null | undefined): boolean {
+  const a = String(gefunden ?? '').trim();
+  const b = String(erwartet ?? '').trim();
+  if (!a || !b) return true; // unbekannt ist nicht fremd
+  const ta = sessionToken(a);
+  const tb = sessionToken(b);
+  if (!ta.length || !tb.length) return true; // zu vage zum Urteilen
+  return tb.some((w) => ta.includes(w));
+}
+
 /**
  * Welche Folge hat ein Fehler des Direktwegs? Rein, damit ohne Netz pruefbar.
  *   primary - die Ausweichroute wird zur Hauptquelle (Daten werden sichtbar).
@@ -578,7 +622,12 @@ export function backupFreshness(
   snap: any,
   nowMs: number = Date.now(),
 ): { meeting: string; ageMs: number | null; lastDataMs: number; reason: string; quelle: string } {
-  const meeting = String(snap?.session?.meeting ?? '');
+  // Der Webspace-Spiegel nennt die Veranstaltung `session.circuit` und laesst
+  // `meeting`/`name` leer; der Heimserver liefert `meeting`. Beide zaehlen.
+  const meeting =
+    String(snap?.session?.meeting ?? '').trim() ||
+    String(snap?.session?.name ?? '').trim() ||
+    String(snap?.session?.circuit ?? '').trim();
   // Alle Alter-Signale, die die Antwort selbst hergibt. Massgeblich ist das
   // AELTESTE, nicht das bequemste. Grund (Geraetemessung 06.12.2026 waehrend
   // Abu Dhabi, Bau 16): Der Pitwall-Heimserver meldete `stats.dataAgeSec: 0`,
@@ -2558,8 +2607,7 @@ export class LiveTimingClient {
         continue;
       }
       const frisch = backupFreshness(kandidat);
-      const fremd =
-        !!this.expectedSessionName && !!frisch.meeting && frisch.meeting !== this.expectedSessionName;
+      const fremd = !sessionPasst(frisch.meeting, this.expectedSessionName);
       funde.push({ url, stand: kandidat, ageMs: frisch.ageMs, fremd, reihe, grund: frisch.reason });
     }
     if (funde.length > 0) {
@@ -2601,7 +2649,11 @@ export class LiveTimingClient {
     }
     this.rescheduleBackup(backupPollMs(0));
     this.applyServerSnapshot(snap, this.backupMode);
-    if (warm && !this.pitwallSnapshot) {
+    // Der Relay-Zweig legt den Stand in `serverSnapshot`, der Pitwall-Zweig in
+    // `pitwallSnapshot`. Nur auf eines von beiden zu schauen, meldete mitten im
+    // Rennen „nicht uebernommen", obwohl die Tabelle laengst gefuellt war
+    // (Geraetemessung 06.12.2026 15:19, Bau 17).
+    if (warm && !this.pitwallSnapshot && !this.serverSnapshot) {
       // Im Warmstart darf ein unbrauchbarer Spiegel den Status der laufenden
       // Direktverhandlung nicht überschreiben – nur Vormerkung.
       this.backupDetail = `Backup: ${backupFreshness(snap).reason} – nicht übernommen`;
@@ -2658,8 +2710,7 @@ export class LiveTimingClient {
         directHasData: this.connected && this.messages > 0,
         httpOk: true,
         ageMs: fresh.ageMs,
-        wrongSession:
-          !!this.expectedSessionName && !!fresh.meeting && fresh.meeting !== this.expectedSessionName,
+        wrongSession: !sessionPasst(fresh.meeting, this.expectedSessionName),
       });
       if (verdict === 'ignorieren') return;
       if (verdict === 'unbrauchbar') {

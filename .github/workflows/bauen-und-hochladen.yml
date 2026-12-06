@@ -265,8 +265,9 @@ jobs:
               except urllib.error.HTTPError as e:
                   return e.code, e.read().decode()[:300].replace('\n', ' ')
 
-          print('Warte, bis Apple den Bau verarbeitet hat ...')
+          print('Warte, bis Apple den Bau als VALID meldet ...')
           bid = None
+          zustand = ''
           for runde in range(40):
               st, txt = ruf('GET', '/v1/apps/%s/builds?limit=200' % APP)
               if st == 200:
@@ -274,14 +275,24 @@ jobs:
                       a = e.get('attributes') or {}
                       if str(a.get('version')) == str(BAU):
                           bid = e['id']
-                          print('  Bau %s gefunden: %s (Runde %d)' % (BAU, a.get('processingState'), runde + 1))
-                          if a.get('processingState') == 'VALID':
-                              break
-              if bid and runde >= 2:
+                          zustand = str(a.get('processingState'))
+                          break
+              print('  Runde %2d: Bau %s %s' % (runde + 1, BAU, zustand or 'noch nicht aufgetaucht'))
+              if bid and zustand == 'VALID':
                   break
-              time.sleep(45)
+              if bid and zustand == 'INVALID':
+                  print('FEHLER: Apple hat den Bau als INVALID abgelehnt')
+                  raise SystemExit(1)
+              time.sleep(30)
           if not bid:
-              print('FEHLER: Bau %s ist bei Apple nicht aufgetaucht' % BAU); raise SystemExit(1)
+              print('FEHLER: Bau %s ist bei Apple nicht aufgetaucht' % BAU)
+              raise SystemExit(1)
+          if zustand != 'VALID':
+              # Vorher brach die Schleife nach drei Runden ab, auch bei
+              # PROCESSING - die Zuordnung lief dann gegen eine unfertige
+              # Bau-ID und Apple antwortete mit 422 (Lauf 47658708741).
+              print('FEHLER: Bau %s ist nach 20 Minuten noch %s' % (BAU, zustand))
+              raise SystemExit(1)
 
           gruppen = []
           st, txt = ruf('GET', '/v1/apps/%s/betaGroups?limit=50' % APP)
@@ -293,6 +304,7 @@ jobs:
           elif GRUPPE == 'beide':  auswahl = gruppen
           else:                    auswahl = []
 
+          fehler = []
           for gid, gname, _ in auswahl:
               st, txt = ruf('GET', '/v1/betaGroups/%s/builds?limit=200' % gid)
               habe = [e['attributes'].get('version') for e in json.loads(txt).get('data', [])] if st == 200 else []
@@ -314,8 +326,17 @@ jobs:
                   if str(BAU) in habe:
                       break
               print('  %-16s nachgemessen: Bau %s %s' % (gname, BAU,
-                    'IST in der Gruppe' if str(BAU) in habe else 'FEHLT — Web-Oberflaeche noetig'))
+                    'IST in der Gruppe' if str(BAU) in habe else 'FEHLT'))
+              if str(BAU) not in habe:
+                  fehler.append(gname)
 
+          # Regel R22: Ein 204 gilt erst als Erfolg, wenn nachgelesen wurde.
+          # Im Lauf 47658708741 (Bau 18, 15:17 CET) meldete dieser Schritt
+          # 'success', obwohl Apple die Zuordnung mit 422 abgelehnt hatte - der
+          # Bau lag nicht in der Gruppe, und niemand haette es bemerkt.
+          if fehler:
+              print('FEHLER: Bau %s fehlt nach der Zuordnung in: %s' % (BAU, ', '.join(fehler)))
+              raise SystemExit(1)
           if PRUEFUNG == 'ja':
               st, txt = ruf('GET', '/v1/builds/%s/buildBetaDetail' % bid)
               extern = (json.loads(txt)['data'].get('attributes') or {}).get('externalBuildState') if st == 200 else '?'

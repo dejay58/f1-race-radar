@@ -3297,3 +3297,44 @@ test('Direktweg-Ausfall: 401 hebt die Ausweichroute, 403 meldet zusaetzlich die 
   assert.deepStrictEqual(lt.direktwegAusfall('Polling: HTTP 404 (alle URL-Varianten)'), { primary: false, blocked: false });
   assert.deepStrictEqual(lt.direktwegAusfall(''), { primary: false, blocked: false });
 });
+
+/* ------- 27. Session-Abgleich des Spiegels (Geraetemessung 06.12.2026 15:19) ------- */
+test('Session-Abgleich: nachsichtig, aber nicht blind', () => {
+  // Echtes Paar vom Geraet: der Webspace-Spiegel nennt die Veranstaltung nur in
+  // `session.circuit`, erwartet wurde der Kalendername.
+  const spiegel = 'FORMULA 1 ETIHAD AIRWAYS ABU DHABI GRAND PRIX 2026';
+  const kalender = 'Abu Dhabi Grand Prix';
+  assert.deepStrictEqual(lt.sessionToken(spiegel), ['ETIHAD', 'AIRWAYS', 'ABU', 'DHABI']);
+  assert.strictEqual(lt.sessionPasst(spiegel, kalender), true, 'derselbe Lauf muss passen');
+  assert.strictEqual(lt.sessionPasst('', kalender), true, 'unbekannt ist nicht fremd');
+  assert.strictEqual(lt.sessionPasst(spiegel, ''), true, 'ohne Erwartung gibt es kein Fremd');
+  assert.strictEqual(lt.sessionPasst(null, kalender), true);
+  assert.strictEqual(lt.sessionPasst('Race', kalender), true, 'zu vage zum Urteilen');
+  assert.strictEqual(lt.sessionPasst('Abu Dhabi', kalender), true, 'Kurzform');
+  assert.strictEqual(lt.sessionPasst('Grosser Preis von Abu Dhabi', kalender), true, 'deutsche Schreibweise');
+  assert.strictEqual(lt.sessionPasst('Abu Dhabi Grand Prix 2026', 'Abu Dhabi Grand Prix 2027'), true, 'Jahreszahl im Namen entscheidet nicht');
+  assert.strictEqual(lt.sessionPasst('Las Vegas Grand Prix', kalender), false, 'ein fremder Lauf MUSS auffallen');
+  assert.strictEqual(lt.sessionPasst('Bahrain Grand Prix', kalender), false, 'Saisonwechsel: alter Stand darf nicht durch');
+});
+
+test('backupFreshness findet die Session auch ueber session.circuit', () => {
+  // Originalantwort des Webspace-Spiegels, gemessen 06.12.2026 15:19 (Runde 51/58)
+  const relay = {
+    session: {
+      type: '', name: '', country: 'United Arab Emirates',
+      circuit: 'FORMULA 1 ETIHAD AIRWAYS ABU DHABI GRAND PRIX 2026',
+      year: null, status: '', messages: [],
+    },
+    connection: { last_message_at: new Date(Date.now() - 4000).toISOString() },
+    lap: { current: 51, total: 58 },
+  };
+  const f = lt.backupFreshness(relay);
+  assert.ok(f.meeting.includes('ABU DHABI'), 'der Name kommt aus session.circuit: ' + f.meeting);
+  assert.ok(!f.reason.includes('unbekannte Session'), 'Diagnosetext: ' + f.reason);
+  assert.strictEqual(f.quelle, 'connection.last_message_at');
+  assert.ok(f.ageMs !== null && f.ageMs < 60000, 'Alter: ' + f.ageMs);
+  assert.strictEqual(lt.sessionPasst(f.meeting, 'Abu Dhabi Grand Prix'), true, 'der Fund passt zur Erwartung');
+  // meeting hat Vorrang, wenn der Heimserver es liefert
+  const heim = { session: { meeting: 'Abu Dhabi', name: '', circuit: 'Yas Marina' }, stats: { dataAgeSec: 5 } };
+  assert.strictEqual(lt.backupFreshness(heim).meeting, 'Abu Dhabi', 'meeting gewinnt vor name/circuit');
+});
