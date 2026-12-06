@@ -10,7 +10,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { CalendarPayload } from './calendar';
 import type { Settings } from './types';
-import { DEFAULT_SETTINGS } from './types';
+import { mischeEinstellungen } from './types';
 
 export const KEYS = {
   calendar: '@f1radar/calendar',
@@ -55,7 +55,11 @@ export const storage = {
 
   async loadSettings(): Promise<Settings> {
     const saved = await readJson<Partial<Settings>>(KEYS.settings);
-    return { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+    const { settings, angleichen } = mischeEinstellungen(saved);
+    // Einmalig zurueckschreiben, damit die Marke sitzt und eine spaetere
+    // bewusste Entscheidung des Anwenders nicht mehr ueberschrieben wird.
+    if (angleichen) await writeJson(KEYS.settings, settings);
+    return settings;
   },
   saveSettings: (settings: Settings) => writeJson(KEYS.settings, settings),
 

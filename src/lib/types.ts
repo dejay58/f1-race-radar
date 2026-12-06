@@ -93,6 +93,11 @@ export interface Settings {
   reminderOverrides: Record<string, boolean>;
   /** Live-Daten zur Not über den eigenen Server holen */
   useFallbackServer: boolean;
+  /**
+   * Stand der Backup-Vorgabe. Fehlt die Marke in gespeicherten Einstellungen,
+   * wird `useFallbackServer` einmal auf AN angeglichen (Bau 18, 06.12.2026).
+   */
+  backupVorgabeStand: number;
   /** Signalton beim Wechsel auf Gelb / Safety Car / VSC / Rot */
   flagSounds: boolean;
   /** Ton der Erinnerungen: 'default' | 'ping' | 'beep' | 'chime' | 'horn' | 'engine' | 'flyby' (Standard) */
@@ -104,6 +109,9 @@ export interface Settings {
    */
   dauerbetrieb: boolean;
 }
+
+/** Stand der Backup-Vorgabe – siehe mischeEinstellungen() am Ende dieser Datei. */
+export const BACKUP_VORGABE_STAND = 18;
 
 export const DEFAULT_SETTINGS: Settings = {
   leadRace: 30,
@@ -118,6 +126,7 @@ export const DEFAULT_SETTINGS: Settings = {
   broadcasterFilter: [],
   reminderOverrides: {},
   useFallbackServer: true,
+  backupVorgabeStand: BACKUP_VORGABE_STAND,
   flagSounds: true,
   reminderSound: 'flyby',
   // Standard EIN: Ohne ihn geht das Gerät mitten im Rennen aus und die
@@ -126,6 +135,30 @@ export const DEFAULT_SETTINGS: Settings = {
   // gespeicherten Werte, also bekommen auch bestehende Installationen das Feld.
   dauerbetrieb: true,
 };
+
+/**
+ * Mischt gespeicherte Einstellungen ueber die Vorgaben und gleicht die
+ * Backup-Vorgabe EINMALIG an. Rein, damit ohne Geraetespeicher pruefbar.
+ *
+ * Anlass (Anwender, 06.12.2026): Der Backup-Server soll standardmaessig AN
+ * sein. Die Vorgabe war zwar schon `true`, aber loadSettings() legt die
+ * gespeicherten Werte DARUEBER – eine aeltere Installation, die den Schalter
+ * einmal als `false` gespeichert hat, behielt ihn deshalb fuer immer.
+ * `angleichen` meldet, ob das Ergebnis zurueckgeschrieben werden muss;
+ * danach gilt eine bewusste Wahl des Anwenders wieder.
+ */
+export function mischeEinstellungen(saved: Partial<Settings> | null | undefined): {
+  settings: Settings;
+  angleichen: boolean;
+} {
+  const settings: Settings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+  const angleichen = Number(saved?.backupVorgabeStand ?? 0) < BACKUP_VORGABE_STAND;
+  if (angleichen) {
+    settings.useFallbackServer = true;
+    settings.backupVorgabeStand = BACKUP_VORGABE_STAND;
+  }
+  return { settings, angleichen };
+}
 
 /** Rohdaten des Kalender-APIs (jolpica / Ergast-Format) */
 export interface ErgastRace {

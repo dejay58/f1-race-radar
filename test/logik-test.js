@@ -3255,3 +3255,45 @@ test('Ausweichroute aus: der Modus fällt auf „direkt" zurück', async () => {
   assert.strictEqual(c.serverSnapshot, null);
   c.stop();
 });
+
+/* ------- 26. Backup standardmaessig AN (Anwenderauftrag 06.12.2026) ------- */
+test('Backup-Vorgabe: ein gespeichertes AUS wird einmalig auf AN angeglichen', () => {
+  const t = require('/tmp/tsout/types.js');
+  assert.strictEqual(t.DEFAULT_SETTINGS.useFallbackServer, true, 'die Vorgabe selbst ist AN');
+  assert.strictEqual(t.BACKUP_VORGABE_STAND, 18, 'Marke der Angleichung (Bau 18)');
+  assert.strictEqual(t.DEFAULT_SETTINGS.backupVorgabeStand, t.BACKUP_VORGABE_STAND, 'Vorgabe traegt die Marke');
+
+  // Aeltere Installation: Schalter aus, Marke fehlt -> wird angeglichen.
+  const alt = t.mischeEinstellungen({ useFallbackServer: false });
+  assert.strictEqual(alt.settings.useFallbackServer, true, 'einmalig auf AN');
+  assert.strictEqual(alt.angleichen, true, 'muss zurueckgeschrieben werden');
+  assert.strictEqual(alt.settings.backupVorgabeStand, t.BACKUP_VORGABE_STAND);
+
+  // Danach bewusst abgeschaltet: die Wahl des Anwenders gilt.
+  const bewusst = t.mischeEinstellungen({ useFallbackServer: false, backupVorgabeStand: t.BACKUP_VORGABE_STAND });
+  assert.strictEqual(bewusst.settings.useFallbackServer, false, 'bewusst AUS bleibt AUS');
+  assert.strictEqual(bewusst.angleichen, false, 'keine zweite Angleichung');
+
+  // Frische Installation (nichts gespeichert).
+  const frisch = t.mischeEinstellungen(null);
+  assert.strictEqual(frisch.settings.useFallbackServer, true, 'frisch = AN');
+  assert.strictEqual(frisch.angleichen, true, 'die Marke wird gleich mitgespeichert');
+
+  // Gespeicherte Werte duerfen sonst nicht verloren gehen.
+  const gemischt = t.mischeEinstellungen({ reminderSound: 'horn', leadRace: 45, useFallbackServer: false });
+  assert.strictEqual(gemischt.settings.reminderSound, 'horn', 'andere Einstellungen bleiben');
+  assert.strictEqual(gemischt.settings.leadRace, 45);
+  assert.strictEqual(gemischt.settings.useFallbackServer, true, 'nur der Backup-Schalter wird angeglichen');
+});
+
+test('Direktweg-Ausfall: 401 hebt die Ausweichroute, 403 meldet zusaetzlich die Sperre', () => {
+  // Geraetebefund 06.12.2026: 'SSE: HTTP 401' galt nicht als Ausfall, die
+  // Ausweichroute blieb im Hintergrundmodus und der Bildschirm blieb leer.
+  assert.deepStrictEqual(lt.direktwegAusfall('SSE: HTTP 401 (kopf=agentorigin)'), { primary: true, blocked: false });
+  assert.deepStrictEqual(lt.direktwegAusfall('HTTP 403 Forbidden'), { primary: true, blocked: true });
+  assert.deepStrictEqual(lt.direktwegAusfall('blocked by CloudFront'), { primary: true, blocked: true });
+  assert.deepStrictEqual(lt.direktwegAusfall('Zeitueberschreitung beim Verbindungsaufbau (10 s)'), { primary: false, blocked: false });
+  assert.deepStrictEqual(lt.direktwegAusfall('WebSocket-Fehler'), { primary: false, blocked: false });
+  assert.deepStrictEqual(lt.direktwegAusfall('Polling: HTTP 404 (alle URL-Varianten)'), { primary: false, blocked: false });
+  assert.deepStrictEqual(lt.direktwegAusfall(''), { primary: false, blocked: false });
+});

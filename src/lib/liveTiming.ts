@@ -556,6 +556,20 @@ export function shouldFlush(
 export type BackupMode = 'aus' | 'warm' | 'primary';
 
 /**
+ * Welche Folge hat ein Fehler des Direktwegs? Rein, damit ohne Netz pruefbar.
+ *   primary - die Ausweichroute wird zur Hauptquelle (Daten werden sichtbar).
+ *   blocked - zusaetzlich: dieses Netz wird von F1 abgewiesen (403/Forbidden).
+ * Geraetebefund 06.12.2026 waehrend Abu Dhabi: Der Direktweg starb mit HTTP 401,
+ * galt damit aber nicht als Ausfall, und die Ausweichroute blieb unsichtbar im
+ * Hintergrund. Der Anwender meldete: keine Live-Daten ohne Backup-Server.
+ */
+export function direktwegAusfall(msg: string): { primary: boolean; blocked: boolean } {
+  const text = String(msg ?? '');
+  const blocked = /403|Forbidden|blocked/i.test(text);
+  return { primary: blocked || /\b401\b|Unauthorized/i.test(text), blocked };
+}
+
+/**
  * Frische und Herkunft eines Backup-Stands (rein, damit ohne Netz testbar).
  * Maßgeblich ist `stats.dataAgeSec` vom Spiegel; fehlt sie, wird das Alter aus
  * `feed.lastData` gerechnet.
@@ -1379,11 +1393,20 @@ export class LiveTimingClient {
         // MIT force: ohne sie schluckte die Drossel genau diese Zeile, und
         // der WebSocket-Fehlversuch war im Log unsichtbar.
         this.diag(`feed-fehler: ${msg.slice(0, 120)} streak=${this.wsFailStreak}`, true);
-        const abgewiesen = /403|Forbidden|blocked/i.test(msg);
-        if (abgewiesen) {
-          this.blocked = true;
-          // Ausweichroute wird Hauptquelle – aufgegeben wird der Direktweg aber
-          // NICHT: CloudFront-403er kommen und gehen (CGNAT, Netzwechsel, WLAN).
+        // Bau 18 (06.12.2026): Auch HTTP 401 hebt die Ausweichroute zur
+        // Hauptquelle. Geraetebefund waehrend Abu Dhabi: Der Direktweg starb
+        // durchgehend mit 'SSE: HTTP 401', die Ausweichroute blieb aber im
+        // Hintergrundmodus ('warm') und der Anwender sah keine Live-Daten,
+        // obwohl der Spiegel lebte. `blocked` bleibt fuer 403/Forbidden
+        // reserviert - 401 ist keine IP-Sperre, der Hinweis auf ein anderes
+        // Netz waere sonst irrefuehrend.
+        const ausfall = direktwegAusfall(msg);
+        const abgewiesen = ausfall.blocked;
+        if (ausfall.primary) {
+          if (abgewiesen) this.blocked = true;
+          // Aufgegeben wird der Direktweg NICHT: CloudFront-403er kommen und
+          // gehen (CGNAT, Netzwechsel, WLAN), und ein 401er kann nach einem
+          // frischen negotiate ebenfalls verschwinden.
           this.startBackup('primary');
         }
         this.directDetail =
