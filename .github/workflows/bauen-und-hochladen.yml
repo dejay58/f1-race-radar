@@ -55,7 +55,7 @@ jobs:
       - name: Node bereitstellen
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Abhaengigkeiten installieren
@@ -81,8 +81,9 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf ios
-          npx expo prebuild --platform ios --clean --no-install --non-interactive
-          ls -d ios/*.xcworkspace ios/*.xcodeproj
+          npx expo prebuild --platform ios --clean --no-install
+          ls -d ios/*.xcodeproj
+          echo 'Hinweis: Die .xcworkspace entsteht erst durch pod install.'
           echo "expo-updates darf nicht mehr drin sein:"
           if grep -q '"expo-updates"' package.json; then echo "expo-updates IST in package.json"; exit 1; fi
 
@@ -120,11 +121,18 @@ jobs:
       - name: Archiv bauen (Release, manuelle Signatur)
         run: |
           set -euo pipefail
-          WS=$(ls -d ios/*.xcworkspace | head -1)
-          SCHEME=$(basename "$WS" .xcworkspace)
-          echo "Workspace: $WS | Scheme: $SCHEME"
-          xcodebuild -list -workspace "$WS" | sed 's/^/  /'
-          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release \
+          if ls ios/*.xcworkspace >/dev/null 2>&1; then
+            WS=$(ls -d ios/*.xcworkspace | head -1)
+            SCHEME=$(basename "$WS" .xcworkspace)
+            ZIEL=(-workspace "$WS" -scheme "$SCHEME")
+          else
+            WS=$(ls -d ios/*.xcodeproj | head -1)
+            SCHEME=$(basename "$WS" .xcodeproj)
+            ZIEL=(-project "$WS" -scheme "$SCHEME")
+          fi
+          echo "Bau-Ziel: ${ZIEL[*]}"
+          xcodebuild -list "${ZIEL[@]}" | sed 's/^/  /'
+          xcodebuild "${ZIEL[@]}" -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/app.xcarchive" \
             CODE_SIGN_STYLE=Manual \
