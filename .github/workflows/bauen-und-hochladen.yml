@@ -1,0 +1,327 @@
+# Bauen und hochladen — vom Quellcode zur signierten IPA auf einem macOS-Runner.
+#
+# Auftrag 06.12.2026: „löse das problem mit selber hinzufügen und veröffentlichen."
+# Dieser Workflow ist die Antwort: Er BAUT selbst (Expo-Wolke und EAS bleiben aus,
+# Regel R17), signiert mit dem vorhandenen Vertriebszertifikat, lädt zu Apple hoch
+# und ordnet den Bau danach den TestFlight-Gruppen zu.
+#
+# Warum macOS: Der Arbeitsbereich ist Linux. Dort fehlen xcrun, altool,
+# iTMSTransporter, xcodebuild und codesign (gemessen 05.12.2026), und Apples
+# Schnittstelle nimmt keine IPA an (GET /v1/uploadOperations -> 404).
+#
+# Läuft NUR auf manuellen Aufruf. Benötigte Secrets (verschlüsselt, nie im Klartext):
+#   ASC_KEY_ID / ASC_ISSUER_ID / ASC_API_KEY_B64   Apple-Schnittstelle
+#   IOS_P12_B64          Vertriebszertifikat samt privatem Schluessel (dist.p12)
+#   IOS_P12_PASSWORT     Passwort fuer diese Datei
+#   IOS_PROFILE_B64      Signaturprofil „F1 Radar AppStore 2026-11" (bis 27.11.2027)
+#
+name: Bauen und hochladen
+
+on:
+  workflow_dispatch:
+    inputs:
+      bau:
+        description: 'Bau-Nummer — muss zu ios.buildNumber in app.json passen'
+        required: true
+        default: '16'
+      gruppe:
+        description: 'Regel R20: intern | extern | beide | keine'
+        required: true
+        default: 'keine'
+      pruefung:
+        description: 'Beta-App-Pruefung einreichen? ja | nein'
+        required: true
+        default: 'nein'
+
+env:
+  TEAM: H4JX7W5JSY
+  BUNDLE_ID: at.dronepix.f1radar
+  PROFIL_NAME: 'F1 Radar AppStore 2026-11'
+  PROFIL_UUID: d499523d-07e8-442f-a637-3a5ea0b55b61
+  APP_ID: '6839352062'
+  GRUPPE_INTERN: 85a93820-d5ea-4377-bc31-f32ffa5552f4
+  GRUPPE_EXTERN: d5b2774c-3f12-4301-8306-dbd4e695fa3f
+  CI: '1'
+  EXPO_NO_TELEMETRY: '1'
+
+jobs:
+  bauen:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Quellcode holen
+        uses: actions/checkout@v4
+
+      - name: Node bereitstellen
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Abhaengigkeiten installieren
+        run: npm ci --no-audit --no-fund
+
+      - name: Pruefungen — nichts Kaputtes darf zu Apple
+        run: |
+          set -euo pipefail
+          npm run typcheck
+          npm run pruefung
+          npm run pruefung:mock
+          echo "Pruefungen bestanden (Live-Pruefung laeuft nur im Arbeitsbereich,"
+          echo "weil sie echten Zugang zum Formel-1-Datenfeed braucht)."
+
+      - name: Bau-Nummer gegen app.json pruefen
+        run: |
+          set -euo pipefail
+          NUMMER=$(node -p "require('./app.json').expo.ios.buildNumber")
+          echo "app.json ios.buildNumber = $NUMMER | erwartet = ${{ inputs.bau }}"
+          test "$NUMMER" = "${{ inputs.bau }}" || { echo "BAU-NUMMER PASST NICHT"; exit 1; }
+
+      - name: iOS-Projekt aus dem Quellcode vorbereiten (expo prebuild, ohne Wolke)
+        run: |
+          set -euo pipefail
+          rm -rf ios
+          npx expo prebuild --platform ios --clean --no-install --non-interactive
+          ls -d ios/*.xcworkspace ios/*.xcodeproj
+          echo "expo-updates darf nicht mehr drin sein:"
+          if grep -q '"expo-updates"' package.json; then echo "expo-updates IST in package.json"; exit 1; fi
+
+      - name: Signatur bereitlegen (Schluesselbund + Profil)
+        run: |
+          set -euo pipefail
+          KB="$RUNNER_TEMP/bau.keychain-db"
+          KBPW=$(openssl rand -hex 16)
+          echo "KBPW=$KBPW" >> "$GITHUB_ENV"
+          echo "KB=$KB" >> "$GITHUB_ENV"
+          security create-keychain -p "$KBPW" "$KB"
+          security set-keychain-settings -lut 21600 "$KB"
+          security unlock-keychain -p "$KBPW" "$KB"
+          echo "$IOS_P12_B64" | base64 -D > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KB" -P "$IOS_P12_PASSWORT" \
+            -T /usr/bin/codesign -T /usr/bin/security -f pkcs12
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KBPW" "$KB" >/dev/null
+          security list-keychain -d user -s "$KB"
+          echo "Zertifikate im Schluesselbund:"
+          security find-identity -v -p codesigning "$KB" | sed 's/^/  /'
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$IOS_PROFILE_B64" | base64 -D > "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFIL_UUID.mobileprovision"
+          ls -l "$HOME/Library/MobileDevice/Provisioning Profiles/"
+        env:
+          IOS_P12_B64: ${{ secrets.IOS_P12_B64 }}
+          IOS_P12_PASSWORT: ${{ secrets.IOS_P12_PASSWORT }}
+          IOS_PROFILE_B64: ${{ secrets.IOS_PROFILE_B64 }}
+
+      - name: CocoaPods installieren
+        run: |
+          set -euo pipefail
+          cd ios
+          pod install --repo-update 2>&1 | tail -25
+
+      - name: Archiv bauen (Release, manuelle Signatur)
+        run: |
+          set -euo pipefail
+          WS=$(ls -d ios/*.xcworkspace | head -1)
+          SCHEME=$(basename "$WS" .xcworkspace)
+          echo "Workspace: $WS | Scheme: $SCHEME"
+          xcodebuild -list -workspace "$WS" | sed 's/^/  /'
+          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFIL_NAME" \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $KB" \
+            -quiet archive
+          echo "Archiv fertig:"; ls -ld "$RUNNER_TEMP/app.xcarchive"
+
+      - name: IPA aus dem Archiv exportieren
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store</string>
+            <key>teamID</key><string>${TEAM}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict><key>${BUNDLE_ID}</key><string>${PROFIL_NAME}</string></dict>
+            <key>uploadSymbols</key><true/>
+            <key>stripSwiftSymbols</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            -exportPath "$RUNNER_TEMP/ipa" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          IPA=$(ls "$RUNNER_TEMP"/ipa/*.ipa | head -1)
+          echo "IPA=$IPA" >> "$GITHUB_ENV"
+          ls -l "$IPA"
+
+      - name: IPA pruefen, BEVOR Apple sie sieht
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/pruef" && mkdir -p "$RUNNER_TEMP/pruef"
+          unzip -q "$IPA" -d "$RUNNER_TEMP/pruef"
+          APP=$(find "$RUNNER_TEMP/pruef/Payload" -maxdepth 1 -name '*.app' | head -1)
+          echo "App-Buendel: $APP"
+          BAU=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "Bau: $BAU | Version: $VERSION | Kennung: $BID"
+          test "$BAU" = "${{ inputs.bau }}" || { echo "FALSCHE BAU-NUMMER"; exit 1; }
+          test "$BID" = "$BUNDLE_ID" || { echo "FALSCHE BUENDEL-KENNUNG"; exit 1; }
+          test -f "$APP/embedded.mobileprovision" || { echo "KEIN SIGNATURPROFIL"; exit 1; }
+          test -f "$APP/_CodeSignature/CodeResources" || { echo "KEINE SIGNATUR"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$APP" || { echo "SIGNATUR UNGUELTIG"; exit 1; }
+          echo "--- Gegenprobe: Funk-Update darf nicht mehr eingebaut sein ---"
+          if [ -f "$APP/Expo.plist" ]; then
+            /usr/libexec/PlistBuddy -c 'Print :EXUpdatesEnabled' "$APP/Expo.plist" || true
+            if [ "$(/usr/libexec/PlistBuddy -c 'Print :EXUpdatesEnabled' "$APP/Expo.plist" 2>/dev/null || echo false)" = "true" ]; then
+              echo "EXUpdatesEnabled IST true — Funk-Update waere noch aktiv"; exit 1
+            fi
+          else
+            echo "Expo.plist fehlt ganz — so soll es sein"
+          fi
+          BUNDLE=$(find "$APP" -name 'main.jsbundle' | head -1)
+          echo "main.jsbundle: $(stat -f%z "$BUNDLE") Bytes"
+          echo "U30-Kennungen im Buendel (je 1 erwartet):"
+          for k in flaggenAusgabePruefen letzterBerechtigungsstand ton-gespielt flaggen-ausgabe-ko; do
+            printf '  %-28s %s\n' "$k" "$(grep -c -F "$k" "$BUNDLE" || true)"
+          done
+          echo "Sichtbare Funk-Update-Passage (0 erwartet): $(grep -c -F 'Nach Funk-Update suchen' "$BUNDLE" || true)"
+
+      - name: Apple-Schluessel bereitlegen
+        run: |
+          set -euo pipefail
+          mkdir -p ~/private_keys
+          echo "$ASC_API_KEY_B64" | base64 -D > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+        env:
+          ASC_API_KEY_B64: ${{ secrets.ASC_API_KEY_B64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+
+      - name: Hochladen (iTMSTransporter, sonst altool)
+        run: |
+          set -uo pipefail
+          KEY="${{ secrets.ASC_KEY_ID }}"
+          ISS="${{ secrets.ASC_ISSUER_ID }}"
+          if [ ! -x /Applications/Transporter.app/Contents/itms/bin/iTMSTransporter ]; then
+            echo "Transporter wird installiert..."
+            brew install --cask transporter >/dev/null 2>&1 || true
+          fi
+          ITMS=/Applications/Transporter.app/Contents/itms/bin/iTMSTransporter
+          if [ -x "$ITMS" ]; then
+            "$ITMS" -m upload -assetFile "$IPA" -apiKey "$KEY" -apiIssuer "$ISS" && exit 0
+            echo "iTMSTransporter fehlgeschlagen — altool wird versucht"
+          fi
+          xcrun altool --upload-app -f "$IPA" -t ios --apiKey "$KEY" --apiIssuer "$ISS"
+
+      - name: "Bau den Gruppen zuordnen (Regel R20 - nur was beim Aufruf gewaehlt wurde)"
+        run: |
+          set -uo pipefail
+          pip3 install --quiet PyJWT cryptography || pip install --quiet PyJWT cryptography
+          GRUPPE="${{ inputs.gruppe }}"
+          PRUEFUNG="${{ inputs.pruefung }}"
+          python3 - <<'PY'
+          import base64, json, os, time, urllib.error, urllib.request
+          import jwt
+
+          APP = os.environ['APP_ID']; BAU = os.environ['BAU_NUMMER']
+          GRUPPE = os.environ['GRUPPE_WAHL']; PRUEFUNG = os.environ['PRUEFUNG_WAHL']
+          KEY = os.path.join(os.path.expanduser('~/private_keys'),
+                             'AuthKey_%s.p8' % os.environ['ASC_KEY_ID'])
+          jetzt = int(time.time())
+          tok = jwt.encode({'iss': os.environ['ASC_ISSUER_ID'], 'iat': jetzt,
+                            'exp': jetzt + 1200, 'aud': 'appstoreconnect-v1'},
+                           open(KEY).read(), algorithm='ES256',
+                           headers={'kid': os.environ['ASC_KEY_ID']})
+          B = 'https://api.appstoreconnect.apple.com'
+
+          def ruf(m, p, d=None):
+              q = urllib.request.Request(B + p, method=m)
+              q.add_header('Authorization', 'Bearer ' + tok)
+              q.add_header('Accept', 'application/json')
+              body = json.dumps(d).encode() if d is not None else None
+              if body: q.add_header('Content-Type', 'application/json')
+              try:
+                  with urllib.request.urlopen(q, body, timeout=90) as r:
+                      return r.status, (r.read().decode() or '')
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()[:300].replace('\n', ' ')
+
+          print('Warte, bis Apple den Bau verarbeitet hat ...')
+          bid = None
+          for runde in range(40):
+              st, txt = ruf('GET', '/v1/apps/%s/builds?limit=20' % APP)
+              if st == 200:
+                  for e in json.loads(txt).get('data', []):
+                      a = e.get('attributes') or {}
+                      if str(a.get('version')) == str(BAU):
+                          bid = e['id']
+                          print('  Bau %s gefunden: %s (Runde %d)' % (BAU, a.get('processingState'), runde + 1))
+                          if a.get('processingState') == 'VALID':
+                              break
+              if bid and runde >= 2:
+                  break
+              time.sleep(45)
+          if not bid:
+              print('FEHLER: Bau %s ist bei Apple nicht aufgetaucht' % BAU); raise SystemExit(1)
+
+          gruppen = []
+          st, txt = ruf('GET', '/v1/apps/%s/betaGroups?limit=50' % APP)
+          for e in (json.loads(txt).get('data', []) if st == 200 else []):
+              a = e.get('attributes') or {}
+              gruppen.append((e['id'], a.get('name'), bool(a.get('isInternalGroup'))))
+          if GRUPPE == 'intern':   auswahl = [g for g in gruppen if g[2]]
+          elif GRUPPE == 'extern': auswahl = [g for g in gruppen if not g[2]]
+          elif GRUPPE == 'beide':  auswahl = gruppen
+          else:                    auswahl = []
+
+          for gid, gname, _ in auswahl:
+              st, txt = ruf('GET', '/v1/betaGroups/%s/builds?limit=100' % gid)
+              habe = [e['attributes'].get('version') for e in json.loads(txt).get('data', [])] if st == 200 else []
+              if str(BAU) in habe:
+                  print('  %-16s Bau %s ist schon drin' % (gname, BAU)); continue
+              # Zwei Formate, weil Apple am 06.12.2026 auf das belegte Format mit
+              # 500 UNEXPECTED_ERROR antwortete (der Auftraggeber musste klicken).
+              # Die Antwort gilt: kein Erfolg wird behauptet, der Stand wird gemessen.
+              for variante, inhalt in [('Array', [{'type': 'builds', 'id': bid}]),
+                                       ('data-Objekt', {'data': [{'type': 'builds', 'id': bid}]})]:
+                  st, txt = ruf('POST', '/v1/betaGroups/%s/relationships/builds' % gid, inhalt)
+                  print('  %-16s POST (%s) -> %s %s' % (gname, variante, st, '' if st in (200, 204) else txt[:110]))
+                  time.sleep(4)
+                  st2, t2 = ruf('GET', '/v1/betaGroups/%s/builds?limit=100' % gid)
+                  habe = [e['attributes'].get('version') for e in json.loads(t2).get('data', [])] if st2 == 200 else []
+                  if str(BAU) in habe:
+                      break
+              print('  %-16s nachgemessen: Bau %s %s' % (gname, BAU,
+                    'IST in der Gruppe' if str(BAU) in habe else 'FEHLT — Web-Oberflaeche noetig'))
+
+          if PRUEFUNG == 'ja':
+              st, txt = ruf('GET', '/v1/builds/%s/buildBetaDetail' % bid)
+              extern = (json.loads(txt)['data'].get('attributes') or {}).get('externalBuildState') if st == 200 else '?'
+              if extern in ('WAITING_FOR_BETA_REVIEW', 'IN_BETA_REVIEW'):
+                  print('  Pruefung laeuft bereits (%s)' % extern)
+              else:
+                  st, txt = ruf('POST', '/v1/betaAppReviewSubmissions',
+                                {'data': {'type': 'betaAppReviewSubmissions', 'relationships':
+                                 {'build': {'data': {'type': 'builds', 'id': bid}}}}})
+                  print('  Beta-Pruefung einreichen -> %s %s' % (st, '' if st in (200, 201) else txt[:160]))
+          PY
+        env:
+          BAU_NUMMER: ${{ inputs.bau }}
+          GRUPPE_WAHL: ${{ inputs.gruppe }}
+          PRUEFUNG_WAHL: ${{ inputs.pruefung }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+
+      - name: Schluessel, IPA und Schluesselbund vernichten (immer)
+        if: always()
+        run: |
+          rm -rf ~/private_keys "$RUNNER_TEMP/ipa" "$RUNNER_TEMP/pruef" \
+                 "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/app.xcarchive" \
+                 "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFIL_UUID.mobileprovision" || true
+          if [ -n "${KB:-}" ]; then security delete-keychain "$KB" 2>/dev/null || true; fi
+          echo "Aufgeraeumt."
