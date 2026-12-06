@@ -2994,11 +2994,11 @@ test('Alle sieben Töne sind im App-Paket hinterlegt', () => {
   const fsx = require('fs');
   for (const datei of ['flag-yellow.wav', 'flag-sc.wav', 'flag-vsc.wav', 'flag-red.wav',
                        'flag-green.wav', 'flag-ending.wav', 'flag-chequered.wav']) {
-    const pfad = '/home/user/f1-radar-app/assets/sounds/' + datei;
+    const pfad = nodePath.join(__dirname, '..', 'assets', 'sounds', datei);
     assert.ok(fsx.existsSync(pfad), 'fehlt: ' + datei);
     assert.ok(fsx.statSync(pfad).size > 4000, 'verdächtig klein: ' + datei);
   }
-  const quell = fsx.readFileSync('/home/user/f1-radar-app/src/lib/pitwall/flagSound.ts', 'utf8');
+  const quell = fsx.readFileSync(nodePath.join(__dirname, '..', 'src', 'lib', 'pitwall', 'flagSound.ts'), 'utf8');
   // U30: Die WAV-Module werden jetzt bei Bedarf geholt (`case 'x': return require(...)`),
   // nicht mehr als Tabelle beim Import. Geprüft wird daher je Klasse, dass sie auf
   // IHRE eigene Datei zeigt - strenger als vorher, wo nur drei Klassen geprüft wurden.
