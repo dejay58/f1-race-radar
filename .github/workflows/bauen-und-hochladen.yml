@@ -268,7 +268,7 @@ jobs:
           print('Warte, bis Apple den Bau verarbeitet hat ...')
           bid = None
           for runde in range(40):
-              st, txt = ruf('GET', '/v1/apps/%s/builds?limit=20' % APP)
+              st, txt = ruf('GET', '/v1/apps/%s/builds?limit=200' % APP)
               if st == 200:
                   for e in json.loads(txt).get('data', []):
                       a = e.get('attributes') or {}
@@ -294,19 +294,22 @@ jobs:
           else:                    auswahl = []
 
           for gid, gname, _ in auswahl:
-              st, txt = ruf('GET', '/v1/betaGroups/%s/builds?limit=100' % gid)
+              st, txt = ruf('GET', '/v1/betaGroups/%s/builds?limit=200' % gid)
               habe = [e['attributes'].get('version') for e in json.loads(txt).get('data', [])] if st == 200 else []
               if str(BAU) in habe:
                   print('  %-16s Bau %s ist schon drin' % (gname, BAU)); continue
               # Zwei Formate, weil Apple am 06.12.2026 auf das belegte Format mit
               # 500 UNEXPECTED_ERROR antwortete (der Auftraggeber musste klicken).
               # Die Antwort gilt: kein Erfolg wird behauptet, der Stand wird gemessen.
-              for variante, inhalt in [('Array', [{'type': 'builds', 'id': bid}]),
-                                       ('data-Objekt', {'data': [{'type': 'builds', 'id': bid}]})]:
+              # Apple will das data-Objekt; das nackte Array der JSON:API ergibt
+              # 500 UNEXPECTED_ERROR (gemessen 06.12.2026 11:26 an Bau 16:
+              # Array -> 500, data-Objekt -> 204).
+              for variante, inhalt in [('data-Objekt', {'data': [{'type': 'builds', 'id': bid}]}),
+                                       ('Array', [{'type': 'builds', 'id': bid}])]:
                   st, txt = ruf('POST', '/v1/betaGroups/%s/relationships/builds' % gid, inhalt)
                   print('  %-16s POST (%s) -> %s %s' % (gname, variante, st, '' if st in (200, 204) else txt[:110]))
                   time.sleep(4)
-                  st2, t2 = ruf('GET', '/v1/betaGroups/%s/builds?limit=100' % gid)
+                  st2, t2 = ruf('GET', '/v1/betaGroups/%s/builds?limit=200' % gid)
                   habe = [e['attributes'].get('version') for e in json.loads(t2).get('data', [])] if st2 == 200 else []
                   if str(BAU) in habe:
                       break
