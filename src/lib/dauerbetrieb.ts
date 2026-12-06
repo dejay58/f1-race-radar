@@ -11,7 +11,7 @@
  * Zwei Hebel, unterschiedlich weit reichend:
  *
  *   1. Bildschirm wach halten (expo-keep-awake)
- *      Wirkt SOFORT per Funk-Update: Das native Modul (KeepAwakeModule.swift)
+ *      Das native Modul (KeepAwakeModule.swift)
  *      steckt als Abhängigkeit von `expo` bereits in Build 14. Blind aufrufen
  *      wäre trotzdem falsch – wäre das Modul nicht da, würde die App beim Start
  *      abstürzen. Deshalb wird VORHER mit isAvailableAsync() gefragt und das
@@ -21,8 +21,7 @@
  *      iOS lässt eine App im Hintergrund nur weiterarbeiten, wenn sie etwas
  *      abspielt UND `UIBackgroundModes: audio` in der Info.plist steht. Die
  *      Audio-Sitzung wird hier gesetzt; der Info.plist-Eintrag steht in
- *      app.json und greift ab dem nächsten Build – Funk-Updates dürfen die
- *      Info.plist nicht ändern (Apple-Vorgabe). Bis dahin gilt: Bildschirm
+ *      app.json und greift ab dem nächsten Build. Bis dahin gilt: Bildschirm
  *      bleibt an, die App läuft durch, solange sie offen ist.
  *
  * Der Dauerbetrieb kostet Strom. Deshalb ist er ein Schalter in den

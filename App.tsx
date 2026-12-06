@@ -8,7 +8,7 @@
 
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
-import * as Updates from 'expo-updates';
+import * as Application from 'expo-application';
 import React, { useEffect, useRef, useState } from 'react';
 import { AppState as GeraeteZustand, Platform, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 
@@ -60,7 +60,7 @@ export default function App(): React.JSX.Element {
   // Live-Tabs – lief die App in der Übersicht, blieb die Blackbox stumm und jede
   // Ursache am Gerät war eine Vermutung (genau so passiert am 29.11.2026).
   useEffect(() => {
-    liveClient.diagUpdateId = Updates.updateId ? String(Updates.updateId).slice(0, 8) : 'embedded';
+    liveClient.diagUpdateId = 'bau' + String(Application.nativeBuildVersion ?? '0');
     liveClient.diagEnabled = true;
     liveClient.diag('app-start: dauer=' + (state.settings.dauerbetrieb ? 'an' : 'aus'), true);
     // eslint-disable-next-line react-hooks/exhaustive-deps

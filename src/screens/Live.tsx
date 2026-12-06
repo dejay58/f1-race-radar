@@ -10,7 +10,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import * as Updates from 'expo-updates';
+import * as Application from 'expo-application';
 
 import {
   CardShell,
@@ -97,11 +97,12 @@ export function LiveScreen({ state }: { state: AppState }) {
   const clockBase = useRef<number | null>(null);
   const clockBaseAt = useRef(0);
 
-  /* Dem Diagnose-Beacon die Kennung des laufenden Funk-Updates melden,
-     damit im Log auf dem Webspace steht, WAS auf dem Gerät läuft. */
+  /* Dem Diagnose-Beacon die Bau-Nummer melden, damit im Log auf dem Webspace
+     steht, WAS auf dem Gerät läuft. Seit 06.12.2026 gibt es keine Funk-Updates
+     mehr – die Kennung ist daher einfach `bau<Nummer>`. */
   useEffect(() => {
     try {
-      liveClient.diagUpdateId = Updates.updateId ? String(Updates.updateId).slice(0, 8) : 'embedded';
+      liveClient.diagUpdateId = 'bau' + String(Application.nativeBuildVersion ?? '0');
       liveClient.diagEnabled = true; // Blackbox scharf schalten (Anwenderwunsch)
     } catch {
       /* Beacon bleibt ohne Kennung – Verbindung geht vor */

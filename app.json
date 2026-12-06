@@ -3,15 +3,6 @@
     "name": "F1 Race Radar",
     "slug": "f1-race-radar",
     "version": "1.0.0",
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
-    "updates": {
-      "url": "https://u.expo.dev/d57cc8a7-cb98-4a9b-920d-d6ffe6e545ec",
-      "enabled": true,
-      "checkAutomatically": "ON_LOAD",
-      "fallbackToCacheTimeout": 0
-    },
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -71,10 +62,7 @@
     ],
     "extra": {
       "tvProgrammeUrl": "https://radarf1.dronepix.at/epg.php",
-      "webAppUrl": "https://radarf1.dronepix.at/",
-      "eas": {
-        "projectId": "d57cc8a7-cb98-4a9b-920d-d6ffe6e545ec"
-      }
+      "webAppUrl": "https://radarf1.dronepix.at/"
     },
     "owner": "dejay58"
   }

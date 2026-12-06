@@ -1011,7 +1011,7 @@ export class LiveTimingClient {
   sseSend: ((url: string, init: any, ms: number) => Promise<any>) | null = null;
   /** Wartezeit auf die Handshake-Antwort – als Feld, damit sie prüfbar ist. */
   sseHandshakeMs = SSE_HANDSHAKE_MS;
-  /** Kennung des laufenden Funk-Updates (von der Oberfläche gesetzt), für den Beacon. */
+  /** Kennung des laufenden Builds (`bau<Nummer>`, von der Oberfläche gesetzt), für den Beacon. */
   diagUpdateId = 'embedded';
   /** Beacon erst scharf, wenn die Oberfläche ihn freigibt (Tests bleiben stumm). */
   diagEnabled = false;

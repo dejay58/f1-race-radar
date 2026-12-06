@@ -1986,51 +1986,66 @@ asyncTest('Wetter-Cache: letzter Stand der Session kommt sofort aus dem Gerät',
   assert.strictEqual(await meteo.loadCachedWeather('2026-23-race'), null, 'andere Session darf nichts erben');
 });
 
-console.log('\n=== 21. Funk-Updates (OTA): Konfiguration am Gerät ===');
+console.log('\n=== 21. Keine Funk-Updates mehr: nur neue Bauten ===');
 
+// Auftrag vom 06.12.2026: „Danach entferne dieses Funk-Update. Wir machen künftig
+// einfach neue builds."  Diese Sektion ist der GEGENBEWEIS: Sie schlägt an, sobald
+// expo-updates, ein `updates`-Block in app.json oder ein EAS-Kanal zurückkommt.
+// Früher prüfte sie das Gegenteil (OTA vorhanden und richtig eingestellt) – mit dem
+// Entfernen des Funk-Updates ist sie umgedreht worden.
 const appCfg = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '..', 'app.json'), 'utf8')).expo;
-const easCfg = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '..', 'eas.json'), 'utf8'));
 const pkgCfg = JSON.parse(nodeFs.readFileSync(nodePath.join(__dirname, '..', 'package.json'), 'utf8'));
 
-test('expo-updates ist installiert und auf die SDK-Version abgestimmt', () => {
-  const v = pkgCfg.dependencies['expo-updates'];
-  assert.ok(v, 'expo-updates fehlt in dependencies');
-  assert.ok(v.startsWith('~58.'), `Version ${v} passt nicht zu Expo SDK 58`);
+test('expo-updates ist aus den Abhängigkeiten verschwunden', () => {
+  assert.strictEqual(pkgCfg.dependencies['expo-updates'], undefined, 'dependencies');
+  assert.strictEqual((pkgCfg.devDependencies || {})['expo-updates'], undefined, 'devDependencies');
+  assert.ok(pkgCfg.dependencies['expo-application'], 'expo-application bleibt (Bau-Nummer in der Anzeige)');
 });
 
-test('updates.url zeigt auf die Projekt-ID aus extra.eas.projectId', () => {
-  const pid = appCfg.extra?.eas?.projectId;
-  assert.ok(pid, 'extra.eas.projectId fehlt');
-  assert.strictEqual(appCfg.updates?.url, `https://u.expo.dev/${pid}`);
-  assert.strictEqual(appCfg.updates?.enabled, true);
-  assert.strictEqual(appCfg.updates?.checkAutomatically, 'ON_LOAD');
+test('app.json hat keinen updates-Block und keine Laufzeit-Version mehr', () => {
+  assert.strictEqual(appCfg.updates, undefined, 'updates darf nicht zurückkommen');
+  assert.strictEqual(appCfg.runtimeVersion, undefined, 'runtimeVersion gehört zu expo-updates');
+  assert.strictEqual(appCfg.extra?.eas, undefined, 'extra.eas.projectId gehört zum EAS-Weg');
+  assert.ok(!nodeFs.existsSync(nodePath.join(__dirname, '..', 'eas.json')), 'eas.json darf nicht existieren');
 });
 
-test('OTA verzögert den App-Start nicht (fallbackToCacheTimeout = 0)', () => {
-  // Wichtigster Wert der ganzen Sektion: Die Beschwerde „lange nix" war ein
-  // Starttempo-Thema. Ein positiver Wert würde JEDEN Start blockieren, bis ein
-  // Update geprüft ist – das darf nie wieder hineinrutschen.
-  assert.strictEqual(appCfg.updates?.fallbackToCacheTimeout, 0);
-  assert.strictEqual(appCfg.ios?.buildNumber, '1', 'buildNumber kommt von EAS (appVersionSource: remote)');
+test('keine Quelldatei importiert expo-updates mehr', () => {
+  const wurzel = nodePath.join(__dirname, '..');
+  const treffer = [];
+  const durchsuchen = (dir) => {
+    for (const name of nodeFs.readdirSync(dir)) {
+      if (name === 'node_modules' || name === '.git') continue;
+      const pfad = nodePath.join(dir, name);
+      const art = nodeFs.statSync(pfad);
+      if (art.isDirectory()) { durchsuchen(pfad); continue; }
+      if (!/\.(ts|tsx|js|jsx)$/.test(name)) continue;
+      const text = nodeFs.readFileSync(pfad, 'utf8');
+      if (text.includes('expo-updates') || /\bUpdates\.(updateId|isEnabled|channel)/.test(text)) {
+        treffer.push(nodePath.relative(wurzel, pfad));
+      }
+    }
+  };
+  durchsuchen(wurzel);
+  assert.deepStrictEqual(treffer.filter((p) => p !== nodePath.join('test', 'logik-test.js')), [],
+    'diese Dateien fassen expo-updates noch an: ' + treffer.join(', '));
 });
 
-test('runtimeVersion ist gesetzt und passt zur App-Version', () => {
-  // appVersion-Politik: läuft eine native Änderung ohne Versions-Plus ein,
-  // passt die Laufzeit-Version nicht mehr und das Update wird NICHT geladen –
-  // lieber kein Update als eine unpassende Fassung auf dem Gerät.
-  assert.deepStrictEqual(appCfg.runtimeVersion, { policy: 'appVersion' });
-  assert.strictEqual(easCfg.cli?.appVersionSource, 'remote');
+test('die Kennung im Diagnose-Ring ist die Bau-Nummer, nicht eine Funk-Kennung', () => {
+  for (const datei of ['App.tsx', nodePath.join('src', 'screens', 'Live.tsx')]) {
+    const text = nodeFs.readFileSync(nodePath.join(__dirname, '..', datei), 'utf8');
+    assert.ok(/diagUpdateId = 'bau' \+ String\(Application\.nativeBuildVersion/.test(text),
+      datei + ' meldet nicht bau<Nummer>');
+    assert.ok(text.includes("from 'expo-application'"), datei + ' nutzt expo-application nicht');
+  }
 });
 
-test('eas.json: preview und production haben je einen eigenen Kanal', () => {
-  assert.strictEqual(easCfg.build.preview.channel, 'preview');
-  assert.strictEqual(easCfg.build.production.channel, 'production');
-  assert.notStrictEqual(
-    easCfg.build.preview.channel,
-    easCfg.build.production.channel,
-    'Test- und Produktupdates dürfen sich nicht mischen',
-  );
-  assert.strictEqual(easCfg.submit.preview.ios.ascAppId, '6839352062');
+test('die Einstellungen zeigen den Bau und bieten keine Funk-Suche an', () => {
+  const text = nodeFs.readFileSync(nodePath.join(__dirname, '..', 'src', 'screens', 'Einstellungen.tsx'), 'utf8');
+  assert.ok(text.includes('function BauCard()'), 'BauCard fehlt');
+  assert.ok(!text.includes('OtaCard'), 'OtaCard ist noch da');
+  assert.ok(!text.includes('checkForUpdateAsync'), 'die Suche nach einem Funk-Update ist noch da');
+  assert.ok(!text.includes('fetchUpdateAsync'), 'das Laden eines Funk-Updates ist noch da');
+  assert.ok(text.includes('Bau-Nummer'), 'die Bau-Nummer wird nicht angezeigt');
 });
 
 console.log('\n=== 22. Streckenkarte: keine leere Kachel ohne Erklärung ===');
@@ -2773,7 +2788,7 @@ asyncTest('Ausweichroute ausgeschaltet: auch die zweite Adresse bleibt aus', asy
 // standen deshalb Live-Daten UND Diagnose-Beacon still, obwohl die App offen
 // war (im Log fehlen ab 16:50 alle Pakete). Der Dauerbetrieb hält das Gerät
 // wach – und darf die App niemals zum Absturz bringen, falls das native
-// Bauteil fehlt, denn Funk-Updates dürfen keine neuen nativen Module
+// Bauteil fehlt, denn ohne neuen Bau kommen keine neuen nativen Module
 // mitbringen (Build 14 enthält expo-keep-awake nur als Abhängigkeit von expo).
 //
 // Alle Fälle in EINER sequenziellen Prüfung: Sie teilen sich den Testhaken
