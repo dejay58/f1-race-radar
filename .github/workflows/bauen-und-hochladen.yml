@@ -229,10 +229,16 @@ jobs:
       - name: "Bau den Gruppen zuordnen (Regel R20 - nur was beim Aufruf gewaehlt wurde)"
         run: |
           set -uo pipefail
-          pip3 install --quiet PyJWT cryptography || pip install --quiet PyJWT cryptography
+          # PEP 668: Das Python des macOS-Runners ist "externally managed".
+          # Gemessen im Lauf 47635827299 (11:07 CET): "error: externally-managed-environment"
+          # und danach "ModuleNotFoundError: No module named 'jwt'". Der Bau selbst war
+          # da laengst durch und hochgeladen — nur dieser Schritt fiel um.
+          # Eigene Umgebung statt --break-system-packages: sauber und uebertragbar.
+          python3 -m venv "$RUNNER_TEMP/pyenv"
+          "$RUNNER_TEMP/pyenv/bin/pip" install --quiet PyJWT cryptography
           GRUPPE="${{ inputs.gruppe }}"
           PRUEFUNG="${{ inputs.pruefung }}"
-          python3 - <<'PY'
+          "$RUNNER_TEMP/pyenv/bin/python" - <<'PY'
           import base64, json, os, time, urllib.error, urllib.request
           import jwt
 
