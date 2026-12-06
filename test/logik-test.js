@@ -1876,19 +1876,101 @@ test('shouldFlush: höchstens 5 UI-Updates pro Sekunde, Nachlieferung garantiert
   assert.strictEqual(lt.shouldFlush(1000, 1200, 500), false, 'eigene Grenze wird respektiert');
 });
 
-test('backupFreshness: dataAgeSec gewinnt, sonst feed.lastData', () => {
+test('backupFreshness: das AELTESTE Signal gewinnt, nicht das bequemste', () => {
   const now = Date.parse('2026-11-27T12:00:00Z');
   const a = lt.backupFreshness(
     { session: { meeting: 'Qatar Grand Prix' }, stats: { dataAgeSec: 60 }, feed: { lastData: '2026-11-27T10:00:00Z' } },
     now,
   );
-  assert.strictEqual(a.ageMs, 60000);
+  assert.strictEqual(a.ageMs, 7200000, 'feed.lastData (2 h) sticht dataAgeSec (60 s) aus');
+  assert.strictEqual(a.quelle, 'feed.lastData');
   assert.strictEqual(a.meeting, 'Qatar Grand Prix');
   const b = lt.backupFreshness({ feed: { lastData: '2026-11-27T11:55:00Z' } }, now);
   assert.strictEqual(b.ageMs, 300000, 'Alter aus feed.lastData gerechnet');
   const c = lt.backupFreshness({}, now);
   assert.strictEqual(c.ageMs, null);
   assert.ok(/unbekannte Session/.test(c.reason), c.reason);
+  const d = lt.backupFreshness({ stats: { dataAgeSec: 30 } }, now);
+  assert.strictEqual(d.ageMs, 30000, 'nur dataAgeSec vorhanden');
+});
+
+test('backupFreshness: eingefrorener Spiegel fliegt auf (Abu Dhabi 06.12.2026)', () => {
+  // Geraetemessung Bau 16, 14:21 Wiener Zeit: ki.dronepix.at meldete
+  // stats.dataAgeSec = 0 und feed.lastData = jetzt (Herzschlag), waehrend
+  // feed.snapshotAt 78 Minuten zuruecklag und authenticated/hasPosition false
+  // waren. Die App hielt den Stand fuer frisch und fragte das Relay nie, weil
+  // der erste JSON-Fund gewann und die Schwelle zwei Stunden betrug.
+  const now = Date.parse('2026-12-06T13:21:00Z');
+  const heim = lt.backupFreshness(
+    {
+      now: '2026-12-06T13:19:25Z',
+      session: { meeting: 'Abu Dhabi Grand Prix' },
+      feed: { lastData: '2026-12-06T13:19:25Z', snapshotAt: '2026-12-06T12:06:27Z', authenticated: false },
+      stats: { dataAgeSec: 0 },
+    },
+    now,
+  );
+  assert.ok(heim.ageMs !== null && heim.ageMs > 70 * 60000, 'Alter ueber 70 min, gemessen: ' + heim.ageMs);
+  assert.strictEqual(heim.quelle, 'feed.snapshotAt');
+  assert.ok(/min alt/.test(heim.reason), heim.reason);
+  const relay = lt.backupFreshness(
+    { connection: { last_message_at: '2026-12-06T13:20:56+00:00' }, session: {} },
+    now,
+  );
+  assert.strictEqual(relay.ageMs, 4000);
+  assert.strictEqual(relay.quelle, 'connection.last_message_at');
+  assert.ok(relay.ageMs < heim.ageMs, 'das Relay muss juenger sein als der eingefrorene Spiegel');
+  // now und snapshotAt stammen aus derselben Antwort: die Differenz bleibt
+  // richtig, auch wenn die Geraeteuhr weit daneben liegt.
+  const verschoben = lt.backupFreshness(
+    { now: '2026-12-06T13:19:25Z', feed: { snapshotAt: '2026-12-06T13:18:25Z' } },
+    Date.parse('2026-12-06T18:00:00Z'),
+  );
+  assert.strictEqual(verschoben.ageMs, 60000, 'Differenz aus der Antwort, nicht gegen die Geraeteuhr');
+});
+
+test('Ausweichroute: der frischere Spiegel gewinnt, nicht der erste', async () => {
+  const HEIM = 'https://ki.dronepix.at/F1Pitwall/api/state';
+  const RELAY = 'https://radarf1.dronepix.at/api/live';
+  const c = new lt.LiveTimingClient();
+  const jetzt = Date.parse('2026-12-06T13:25:00Z');
+  const heimStand = {
+    now: '2026-12-06T13:24:50Z',
+    mode: 'live',
+    session: { meeting: 'Abu Dhabi Grand Prix', name: 'Race', lap: { current: 11, total: 58 } },
+    feed: { lastData: '2026-12-06T13:24:50Z', snapshotAt: '2026-12-06T12:06:27Z' },
+    stats: { dataAgeSec: 0 },
+    drivers: [{ num: 12, tla: 'ANT', pos: 1, gap: 'LAP 11', interval: 'LAP 11' }],
+  };
+  const relayStand = {
+    connection: { connected: true, last_message_at: '2026-12-06T13:24:58+00:00', detail: '14 Kanaele' },
+    session: { meeting: 'Abu Dhabi Grand Prix' },
+    lap: { current: 14, total: 58 },
+    clock: { utc: '2026-12-06T13:03:32.011Z', remaining: '01:59:59' },
+    rows: [{ position: '1', code: 'ANT', interval: { Value: 'LAP 14' }, last_lap: '1:29.890' }],
+  };
+  const gesehen = [];
+  c.backupFetch = async (url) => {
+    gesehen.push(url);
+    return { ok: true, status: 200, json: async () => (url === HEIM ? heimStand : relayStand) };
+  };
+  c.fallbackUrl = HEIM;
+  c.fallbackUrl2 = RELAY;
+  // pollBackup() bricht ohne diese beiden Felder sofort ab: stopRequested ist
+  // per Vorgabe true (die Schleife laeuft nur im laufenden Betrieb), und der
+  // Notbetrieb wird erst mit backupMode = 'primary' betreten.
+  c['stopRequested'] = false;
+  c['backupMode'] = 'primary';
+  await c['pollBackup']();
+  c['stopRequested'] = true;
+  if (c['fallbackTimer']) { clearTimeout(c['fallbackTimer']); c['fallbackTimer'] = null; }
+  assert.deepStrictEqual(gesehen, [HEIM, RELAY], 'beide Kandidaten muessen gefragt werden');
+  // Der eingefrorene Heimserver geht ins Pitwall-Feld, das Relay ins Server-Feld.
+  // Gewinnt das Relay, bleibt pitwallSnapshot leer und serverSnapshot haelt Runde 14.
+  const relay = c['serverSnapshot'];
+  assert.ok(relay, 'serverSnapshot muss den Relay-Stand halten');
+  assert.strictEqual(relay.lap.current, 14, 'Runde 14 vom lebenden Relay, nicht 11 vom eingefrorenen Spiegel');
+  assert.strictEqual(c['pitwallSnapshot'], null, 'der eingefrorene Spiegel darf nicht uebernommen werden');
 });
 
 test('backupDecision: Warmstart bleibt still, Notbetrieb meldet', () => {

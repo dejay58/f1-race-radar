@@ -561,17 +561,45 @@ export type BackupMode = 'aus' | 'warm' | 'primary';
 export function backupFreshness(
   snap: any,
   nowMs: number = Date.now(),
-): { meeting: string; ageMs: number | null; lastDataMs: number; reason: string } {
+): { meeting: string; ageMs: number | null; lastDataMs: number; reason: string; quelle: string } {
   const meeting = String(snap?.session?.meeting ?? '');
-  const lastDataMs = Date.parse(String(snap?.feed?.lastData ?? ''));
+  // Alle Alter-Signale, die die Antwort selbst hergibt. Massgeblich ist das
+  // AELTESTE, nicht das bequemste. Grund (Geraetemessung 06.12.2026 waehrend
+  // Abu Dhabi, Bau 16): Der Pitwall-Heimserver meldete `stats.dataAgeSec: 0`,
+  // waehrend `feed.snapshotAt` 78 Minuten zuruecklag und `authenticated:false`,
+  // `hasPosition:false` galten. Die App hielt den eingefrorenen Stand fuer frisch,
+  // und weil der erste JSON-Fund gewann, wurde das Relay mit echten Live-Daten
+  // (`connection.last_message_at` Sekunden alt, Runde zaehlte hoch) nie gefragt.
+  const signale: { name: string; ms: number }[] = [];
   const dataAgeSec = Number(snap?.stats?.dataAgeSec);
-  const ageMs = Number.isFinite(dataAgeSec)
-    ? dataAgeSec * 1000
-    : Number.isFinite(lastDataMs)
-      ? nowMs - lastDataMs
-      : null;
-  const age = ageMs != null ? `, ${Math.round(ageMs / 60000)} min alt` : '';
-  return { meeting, ageMs, lastDataMs, reason: `${meeting || 'unbekannte Session'}${age}` };
+  if (Number.isFinite(dataAgeSec) && dataAgeSec >= 0) {
+    signale.push({ name: 'dataAgeSec', ms: dataAgeSec * 1000 });
+  }
+  const lastDataMs = Date.parse(String(snap?.feed?.lastData ?? ''));
+  if (Number.isFinite(lastDataMs)) signale.push({ name: 'feed.lastData', ms: nowMs - lastDataMs });
+  // Spiegelinterne Uhr: `now` und `feed.snapshotAt` stammen aus derselben Antwort,
+  // die Differenz ist deshalb frei von Uhrabweichungen zwischen Geraet und Server.
+  const serverNowMs = Date.parse(String(snap?.now ?? ''));
+  const snapshotMs = Date.parse(String(snap?.feed?.snapshotAt ?? ''));
+  if (Number.isFinite(serverNowMs) && Number.isFinite(snapshotMs)) {
+    signale.push({ name: 'feed.snapshotAt', ms: serverNowMs - snapshotMs });
+  }
+  // Relay zum Windows-PC: Zeitpunkt der letzten empfangenen Feed-Meldung.
+  const relayMs = Date.parse(String(snap?.connection?.last_message_at ?? ''));
+  if (Number.isFinite(relayMs)) {
+    signale.push({ name: 'connection.last_message_at', ms: nowMs - relayMs });
+  }
+  let ageMs: number | null = null;
+  let quelle = '';
+  for (const signal of signale) {
+    if (ageMs === null || signal.ms > ageMs) {
+      ageMs = signal.ms;
+      quelle = signal.name;
+    }
+  }
+  if (ageMs !== null && ageMs < 0) ageMs = 0;
+  const age = ageMs != null ? `, ${Math.round(ageMs / 60000)} min alt (${quelle})` : '';
+  return { meeting, ageMs, lastDataMs, reason: `${meeting || 'unbekannte Session'}${age}`, quelle };
 }
 
 /**
@@ -2348,8 +2376,9 @@ export class LiveTimingClient {
 
   private async pollBackup(): Promise<void> {
     // Kandidaten der Reihe nach: zuerst der eingestellte Spiegel (reichere
-    // Daten: beste Runde, Reifen), dann das Relay zum Windows-PC. Der erste,
-    // der brauchbares JSON liefert, gewinnt.
+    // Daten: beste Runde, Reifen), dann das Relay zum Windows-PC. Es gewinnt
+    // seit 06.12.2026 der nachweislich FRISCHESTE Stand, nicht der erste
+    // JSON-Fund (ein eingefrorener Spiegel verdeckte sonst das lebende Relay).
     // Die Ausweichroute ist EINE Einstellung: ist sie ausgeschaltet, bleibt
     // auch die zweite Adresse aus – der Anwender hat das Backup bewusst abgewaehlt
     // (29.11.2026) und die App soll aus eigener Kraft laufen.
@@ -2365,8 +2394,30 @@ export class LiveTimingClient {
     };
     let snap: any = null;
     let benutzt = '';
+    let besteGrund = '';
     const fehler: string[] = [];
+    /**
+     * Alle Funde werden gesammelt, der FRISCHESTE gewinnt – nicht der erste.
+     * Grund (Geraetemessung 06.12.2026 waehrend Abu Dhabi, Bau 16): Der
+     * Pitwall-Heimserver lieferte gueltiges JSON mit `stats.dataAgeSec: 0`, obwohl
+     * seine Daten 78 Minuten alt waren (`feed.snapshotAt`, `authenticated:false`,
+     * `hasPosition:false`). Weil der erste JSON-Fund gewann und die Schwelle
+     * BACKUP_MAX_AGE_MS zwei Stunden betraegt, fiel das nicht auf – und das Relay
+     * zum Windows-PC, das als einziges LEBTE (`connection.last_message_at` = jetzt,
+     * Runde 12 -> 13 -> 14 in 50 s, 110397 Meldungen), wurde nie gefragt.
+     * Eine Schwelle taugt hier nichts: Gesucht wird der nachweislich frischere Stand.
+     */
+    const funde: {
+      url: string;
+      stand: any;
+      ageMs: number | null;
+      fremd: boolean;
+      reihe: number;
+      grund: string;
+    }[] = [];
+    let reihe = 0;
     for (const url of kandidaten) {
+      reihe += 1;
       let res: any;
       try {
         res = this.backupFetch
@@ -2380,16 +2431,40 @@ export class LiveTimingClient {
         fehler.push(`${this.kurzName(url)} antwortet mit HTTP ${res.status}`);
         continue;
       }
+      let kandidat: any;
       try {
-        snap = await res.json();
+        kandidat = await res.json();
       } catch {
         // Der Webspace liefert eine HTML-Statusseite, wenn der Tunnel zum
         // Heimserver steht – das ist eine klare Ansage, kein JSON-Fehler.
         fehler.push(`${this.kurzName(url)} offline (liefert HTML statt JSON)`);
         continue;
       }
-      benutzt = url;
-      break;
+      const frisch = backupFreshness(kandidat);
+      const fremd =
+        !!this.expectedSessionName && !!frisch.meeting && frisch.meeting !== this.expectedSessionName;
+      funde.push({ url, stand: kandidat, ageMs: frisch.ageMs, fremd, reihe, grund: frisch.reason });
+    }
+    if (funde.length > 0) {
+      // Reihung: passende Session zuerst, dann das kleinste Alter, dann die
+      // eingestellte Kandidaten-Reihenfolge. Ein Stand OHNE Alter-Signal kommt
+      // zuletzt – er ist nicht beweisbar frisch, soll aber als letzter Ausweg dienen.
+      const sortiert = funde.slice().sort((x, y) => {
+        if (x.fremd !== y.fremd) return x.fremd ? 1 : -1;
+        const xv = x.ageMs == null ? Number.MAX_SAFE_INTEGER : x.ageMs;
+        const yv = y.ageMs == null ? Number.MAX_SAFE_INTEGER : y.ageMs;
+        if (xv !== yv) return xv - yv;
+        return x.reihe - y.reihe;
+      });
+      const beste = sortiert[0];
+      snap = beste.stand;
+      benutzt = beste.url;
+      besteGrund = beste.grund;
+      for (const f of sortiert.slice(1)) {
+        fehler.push(
+          `${this.kurzName(f.url)} zurueckgestellt (${f.grund}${f.fremd ? ', fremde Session' : ''})`,
+        );
+      }
     }
     if (!snap || !benutzt) {
       this.noteBackupFailure(fehler[0] ?? 'Spiegel offline');
@@ -2397,7 +2472,9 @@ export class LiveTimingClient {
       return;
     }
     if (benutzt !== this.fallbackUrl) {
-      this.diag(`backup-ueber: ${this.kurzName(benutzt)}`, true);
+      this.diag(`backup-ueber: ${this.kurzName(benutzt)} ${besteGrund}`.slice(0, 140), true);
+    } else if (fehler.length > 0) {
+      this.diag(`backup-wahl: ${this.kurzName(benutzt)} ${besteGrund} | ${fehler[0]}`.slice(0, 140), true);
     }
     this.backupFailures = 0;
     this.mirrorDown = false;
